@@ -158,7 +158,10 @@ impl Val {
         }
         match self {
             Val::Int(value) => convert_number(Number::Int(value), ty.scalar),
-            Val::Float(value) => convert_number(Number::Float(value), ty.scalar),
+            Val::Float(value) => {
+                let single = value as f32;
+                convert_number(Number::Float { value, single }, ty.scalar)
+            }
             Val::Unknown { .. } => Ok(Val::unknown(ty)),
             other => Ok(other),
         }
@@ -282,17 +285,17 @@ pub fn convert_number(number: Number, ty: Scalar) -> Conversion {
         return match number {
             Number::Int(value) if (min..=max).contains(&value) => Ok(Val::Int(value)),
             Number::Int(value) => Err(format!("{value} does not fit in `{name}` ({min} to {max})")),
-            Number::Float(_) => Err(format!("expected `{name}`, found a float")),
+            Number::Float { .. } => Err(format!("expected `{name}`, found a float")),
         };
     }
-    let float = match number {
-        Number::Int(value) => value as f64,
-        Number::Float(value) => value,
+    let (float, single) = match number {
+        Number::Int(value) => (value as f64, value as f32),
+        Number::Float { value, single } => (value, single),
     };
     match ty {
         Scalar::F64 => Ok(Val::Float(float)),
         // Rounded now, so that ranges and expressions see the stored value.
-        Scalar::F32 if (float as f32).is_finite() => Ok(Val::Float((float as f32).into())),
+        Scalar::F32 if single.is_finite() => Ok(Val::Float(single.into())),
         Scalar::F32 => Err(format!("{float:?} does not fit in `f32`")),
         _ => Err(format!("expected `{name}`, found a number")),
     }

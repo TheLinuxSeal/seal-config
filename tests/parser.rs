@@ -88,7 +88,7 @@ fn show_config(stmts: &[ConfigStmt]) -> String {
 fn show_expr(expr: &Expr) -> String {
     match &expr.kind {
         ExprKind::Number(Number::Int(n)) => n.to_string(),
-        ExprKind::Number(Number::Float(n)) => format!("{n:?}"),
+        ExprKind::Number(Number::Float { value, .. }) => format!("{value:?}"),
         ExprKind::String(s) => format!("{s:?}"),
         ExprKind::Bool(b) => b.to_string(),
         ExprKind::CurrentKey => "$key".into(),
@@ -182,7 +182,13 @@ fn field_parts() {
     let range = range.as_ref().unwrap();
     assert_eq!(
         (range.min, range.max),
-        (Number::Int(-1), Number::Float(2.5))
+        (
+            Number::Int(-1),
+            Number::Float {
+                value: 2.5,
+                single: 2.5
+            }
+        )
     );
 }
 

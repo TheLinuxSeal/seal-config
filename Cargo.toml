@@ -10,3 +10,6 @@ unsafe_code = "forbid"
 
 [dependencies]
 sha2 = "0.11.3"
+
+[workspace]
+members = ["readers/rust"]

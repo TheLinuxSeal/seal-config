@@ -7,7 +7,10 @@ pub enum Tok {
     Ident(String),
     Str(String),
     Int(i128),
-    Float(f64),
+    Float {
+        value: f64,
+        single: f32,
+    },
     /// `$key`
     CurrentKey,
     Semi,
@@ -33,7 +36,7 @@ impl fmt::Display for Tok {
         let symbol = match self {
             Tok::Ident(name) => return write!(f, "`{name}`"),
             Tok::Str(_) => return f.write_str("a string"),
-            Tok::Int(_) | Tok::Float(_) => return f.write_str("a number"),
+            Tok::Int(_) | Tok::Float { .. } => return f.write_str("a number"),
             Tok::Eof => return f.write_str("end of file"),
             Tok::CurrentKey => "$key",
             Tok::Semi => ";",
@@ -230,7 +233,8 @@ impl<'a> Lexer<'a> {
             if !value.is_finite() {
                 return Err(too_large());
             }
-            Ok(Tok::Float(value))
+            let single = text.parse().map_err(|_| invalid())?;
+            Ok(Tok::Float { value, single })
         } else {
             text.parse().map(Tok::Int).map_err(|_| too_large())
         }

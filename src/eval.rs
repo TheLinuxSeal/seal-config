@@ -7,7 +7,7 @@
 use crate::ast::*;
 use crate::rules::Definitions;
 use crate::tree::{NodeKind, ROOT, Tree};
-use crate::types::Val;
+use crate::types::{Val, convert_number};
 use crate::{Diagnostic, Error, Pos, Source};
 use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashMap};
@@ -108,6 +108,21 @@ pub fn evaluate<'a>(
         _ => None,
     };
     Ok(evaluator.fields.into_iter().map(value).collect())
+}
+
+/// The number that an expression consists of, if it is only a number.
+fn literal(expr: &Expr) -> Option<Number> {
+    match &expr.kind {
+        ExprKind::Number(number) => Some(*number),
+        ExprKind::Neg(inner) => match inner.kind {
+            ExprKind::Number(Number::Float { value, single }) => Some(Number::Float {
+                value: -value,
+                single: -single,
+            }),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 struct Evaluator<'a, 't> {
@@ -335,7 +350,13 @@ impl<'a, 't> Evaluator<'a, 't> {
             return Ok(Val::List(values));
         }
         let value = self.eval(expr, scope)?;
-        value.convert(ty).or_else(|message| {
+        let converted = match literal(expr) {
+            Some(number) if ty.scalar == Scalar::F32 && !ty.list => {
+                convert_number(number, ty.scalar)
+            }
+            _ => value.convert(ty),
+        };
+        converted.or_else(|message| {
             let target = match target {
                 Target::Field(id) => format!("`{}`", self.tree.show(id)),
                 Target::Local(name) => format!("`{name}`"),
@@ -362,7 +383,7 @@ impl<'a, 't> Evaluator<'a, 't> {
     fn eval_kind(&mut self, expr: &'a Expr, scope: Scope<'a, '_>) -> Eval<Val> {
         match &expr.kind {
             ExprKind::Number(Number::Int(value)) => Ok(Val::Int(*value)),
-            ExprKind::Number(Number::Float(value)) => Ok(Val::Float(*value)),
+            ExprKind::Number(Number::Float { value, .. }) => Ok(Val::Float(*value)),
             ExprKind::String(value) => Ok(Val::String(value.clone())),
             ExprKind::Bool(value) => Ok(Val::Bool(*value)),
             ExprKind::CurrentKey => self.current_key(expr.pos, scope),

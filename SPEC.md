@@ -399,11 +399,24 @@ A reader needs no template, but the text does not record types. The application
 must request a type (`get_u8("profiles.small.render_distance")`) or use code
 generated from the template.
 
-A reader must:
+A reader accepts only the form in section 8.2, not the whole config language. It
+must reject, with a line and column:
 
-- reject unknown format versions;
-- reject malformed input and duplicate fields;
-- check that each value fits the requested type.
+- a missing or malformed header, or an unknown format version;
+- any whitespace, comment, expression, key list or hexadecimal number;
+- duplicate fields, and objects nested more than 128 deep;
+- integers outside the range of `i64` and `u64` together, and infinite floats.
+
+When the application asks for a value, the reader must check that it exists and
+fits the requested type. As in the language, an integer can be read as a float.
+Floats must be read directly from their text: rounding to `f64` and then to `f32`
+can give a different number.
+
+Paths separate keys with dots. A key that contains a dot or starts with `"` must
+be quoted, using the same escapes as a string.
+
+Readers for several languages are in `readers`. They share the test cases in
+`readers/tests`, which define their behaviour and error messages exactly.
 
 If the source files are available, the application should compare the hash and
 recompile on a mismatch. Settings changed at runtime, including new collection

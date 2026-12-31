@@ -1,2 +1,3 @@
 # Some cases depend on their exact bytes, including line endings.
 tests/cases/** -text
+readers/tests/** -text

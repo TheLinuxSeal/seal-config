@@ -1,0 +1,123 @@
+u8	zero	0
+u8	neg	error: `neg` is -1, which does not fit in u8
+u8	big	error: `big` is 18446744073709551615, which does not fit in u8
+u8	low	error: `low` is -9223372036854775808, which does not fit in u8
+u8	tenth	error: `tenth` should be u8, but is a float
+u8[]	bytes	[1,2]
+u8[]	none	[]
+u16	zero	0
+u16	neg	error: `neg` is -1, which does not fit in u16
+u16	big	error: `big` is 18446744073709551615, which does not fit in u16
+u16	low	error: `low` is -9223372036854775808, which does not fit in u16
+u16	tenth	error: `tenth` should be u16, but is a float
+u16[]	bytes	[1,2]
+u16[]	none	[]
+u32	zero	0
+u32	neg	error: `neg` is -1, which does not fit in u32
+u32	big	error: `big` is 18446744073709551615, which does not fit in u32
+u32	low	error: `low` is -9223372036854775808, which does not fit in u32
+u32	tenth	error: `tenth` should be u32, but is a float
+u32[]	bytes	[1,2]
+u32[]	none	[]
+u64	zero	0
+u64	neg	error: `neg` is -1, which does not fit in u64
+u64	big	18446744073709551615
+u64	low	error: `low` is -9223372036854775808, which does not fit in u64
+u64	tenth	error: `tenth` should be u64, but is a float
+u64[]	bytes	[1,2]
+u64[]	none	[]
+i8	zero	0
+i8	neg	-1
+i8	big	error: `big` is 18446744073709551615, which does not fit in i8
+i8	low	error: `low` is -9223372036854775808, which does not fit in i8
+i8	tenth	error: `tenth` should be i8, but is a float
+i8[]	bytes	[1,2]
+i8[]	none	[]
+i16	zero	0
+i16	neg	-1
+i16	big	error: `big` is 18446744073709551615, which does not fit in i16
+i16	low	error: `low` is -9223372036854775808, which does not fit in i16
+i16	tenth	error: `tenth` should be i16, but is a float
+i16[]	bytes	[1,2]
+i16[]	none	[]
+i32	zero	0
+i32	neg	-1
+i32	big	error: `big` is 18446744073709551615, which does not fit in i32
+i32	low	error: `low` is -9223372036854775808, which does not fit in i32
+i32	tenth	error: `tenth` should be i32, but is a float
+i32[]	bytes	[1,2]
+i32[]	none	[]
+i64	zero	0
+i64	neg	-1
+i64	big	error: `big` is 18446744073709551615, which does not fit in i64
+i64	low	-9223372036854775808
+i64	tenth	error: `tenth` should be i64, but is a float
+i64[]	bytes	[1,2]
+i64[]	none	[]
+u8[]	ints	error: `ints` item 3 is 256, which does not fit in u8
+u16[]	ints	[0,255,256]
+i8[]	ints	error: `ints` item 2 is 255, which does not fit in i8
+f64	zero	0000000000000000
+f32	zero	00000000
+f64	tenth	3fb999999999999a
+f32	tenth	3dcccccd
+f64	exp	4341c37937e08000
+f32	exp	5a0e1bca
+f64	small	3e8421f5f40d8376
+f32	small	34210fb0
+f64	nzero	8000000000000000
+f32	nzero	80000000
+f64	big	43f0000000000000
+f32	big	5f800000
+f64	low	c3e0000000000000
+f32	low	df000000
+f64	mid	3ab5c87fb0000000
+f32	mid	15ae43fd
+f64	wide	7e37e43c8800759c
+f32	wide	error: `wide` is 1e300, which does not fit in f32
+f64	tiny	0000000000000001
+f32	tiny	00000000
+f64[]	floats	[3ff0000000000000,3fe0000000000000]
+f32[]	floats	[3f800000,3f000000]
+bool	yes	true
+bool	no	false
+bool[]	bools	[true,false]
+string	text	"q\"\\\n\r\té😀"
+string	empty	""
+string[]	words	["a","b\n"]
+string	zero	error: `zero` should be string, but is a number
+bool	text	error: `text` should be bool, but is a string
+u8	yes	error: `yes` should be u8, but is a bool
+f32	text	error: `text` should be f32, but is a string
+u8	ints	error: `ints` should be u8, but is a list
+u8[]	zero	error: `zero` should be u8[], but is a number
+u8[]	mixed	error: `mixed` item 2 should be u8, but is a string
+u8	obj.b	1
+u8	obj.a.x	2
+u8	obj.in	3
+u8	obj."in"	3
+u8	obj."a.b".c d	4
+u8	obj."\"q"	5
+u8	"obj"."b"	1
+object	obj	["b","a","in","a.b","\"q"]
+object	void	[]
+u8	obj	error: `obj` is an object, not a value
+object	zero	error: `zero` is a value, not an object
+u8	zero.x	error: `zero` is a value, not an object
+u8	nope	error: `nope` does not exist
+u8	obj.a.b.c	error: `obj.a.b` does not exist
+u8	obj."a.b".z	error: `obj."a.b".z` does not exist
+u8		error: invalid path ""
+u8	.	error: invalid path "."
+u8	a.	error: invalid path "a."
+u8	.a	error: invalid path ".a"
+u8	a..b	error: invalid path "a..b"
+u8	""	error: invalid path "\"\""
+u8	"a	error: invalid path "\"a"
+u8	"a"b	error: invalid path "\"a\"b"
+u8	"\x"	error: invalid path "\"\\x\""
+contains	obj	true
+contains	obj.a.x	true
+contains	obj.z	false
+contains	zero.x	false
+contains	a..b	false

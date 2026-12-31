@@ -1,0 +1,2 @@
+//sealconf 1 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+zero=0;neg=-1;big=18446744073709551615;low=-9223372036854775808;yes=true;no=false;text="q\"\\\n\r\té😀";empty="";tenth=0.1;exp=1e16;small=1.5e-7;nzero=-0.0;wide=1e300;tiny=5e-324;mid=7.038531e-26;ints=[0,255,256];bytes=[1,2];none=[];floats=[1,0.5];bools=[true,false];words=["a","b\n"];mixed=[1,"x"];obj{b=1;a{x=2}"in"=3;"a.b"{"c d"=4}"\"q"=5}void{}last{}

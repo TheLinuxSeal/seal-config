@@ -286,7 +286,10 @@ impl Parser {
     fn unsigned_number(&mut self) -> Option<Number> {
         let number = match self.tok() {
             Tok::Int(value) => Number::Int(*value),
-            Tok::Float(value) => Number::Float(*value),
+            Tok::Float { value, single } => Number::Float {
+                value: *value,
+                single: *single,
+            },
             _ => return None,
         };
         self.advance();
@@ -298,7 +301,10 @@ impl Parser {
         match self.unsigned_number() {
             // Literals are never negative, so negating one cannot overflow.
             Some(Number::Int(value)) if negative => Ok(Number::Int(-value)),
-            Some(Number::Float(value)) if negative => Ok(Number::Float(-value)),
+            Some(Number::Float { value, single }) if negative => Ok(Number::Float {
+                value: -value,
+                single: -single,
+            }),
             Some(number) => Ok(number),
             None => self.unexpected("a number"),
         }

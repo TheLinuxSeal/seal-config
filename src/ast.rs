@@ -105,7 +105,12 @@ pub struct Path {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Number {
     Int(i128),
-    Float(f64),
+    Float {
+        value: f64,
+        /// The same number rounded straight to an `f32`. Rounding `value` again
+        /// would sometimes give a neighbouring number.
+        single: f32,
+    },
 }
 
 /// An inclusive range.

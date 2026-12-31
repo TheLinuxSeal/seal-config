@@ -75,6 +75,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "sealconf-reader"
+version = "0.1.0"
+dependencies = [
+ "sealconf",
+]
+
+[[package]]
 name = "sha2"
 version = "0.11.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"

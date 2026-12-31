@@ -1,0 +1,12 @@
+[package]
+name = "sealconf-reader"
+version = "0.1.0"
+edition = "2024"
+description = "Reads compiled Seal Config files"
+publish = false
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dev-dependencies]
+sealconf = { path = "../.." }
