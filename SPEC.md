@@ -435,9 +435,9 @@ adding a format never affects the language.
 | Format | Rules |
 |---|---|
 | **JSON** | Numbers are written exactly. An integer beyond +/-(2^53 - 1) produces a warning, since many readers lose precision. |
-| **YAML** | Block style with double-quoted strings. Keys such as `no`, `on` and `y` are quoted. Empty objects are `{}`. |
-| **TOML** | Within each table, plain values are written before subtables. An integer above the `i64` maximum is an error. |
-| **Nix** | One attribute set. `${` is escaped in strings. Negative numbers in lists are parenthesised. An integer above the `i64` maximum, or a string containing a NUL character, is an error. |
+| **YAML** | Block style with double-quoted strings. Keys that YAML 1.1 reads as another type, such as `no`, `on` and `y`, are quoted. Empty objects are `{}`. |
+| **TOML** | Within each table, plain values are written before subtables, so the order of fields can change. An integer above the `i64` maximum is an error. |
+| **Nix** | One attribute set. `${` is escaped in strings. Negative numbers in lists are parenthesised. The `i64` minimum and `-0.0` have no literal, so they are written as small calculations. An integer above the `i64` maximum, a NUL character, or a float too close to zero for Nix to read is an error. |
 
 Range constraints and exact integer types are not carried into exports.
 

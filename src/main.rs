@@ -1,4 +1,4 @@
-use sealconf::{Diagnostic, Error, Node, Source};
+use sealconf::{Diagnostic, Error, Format, Node, Source};
 use std::ffi::OsString;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -7,7 +7,7 @@ use std::process::ExitCode;
 const USAGE: &str = "\
 Usage:
   sealconf build <TEMPLATE> <CONFIG> [-f <FORMAT>] [-o <FILE>]
-      Compiles a config. FORMAT is `compiled` (the default) or `json`.
+      Compiles a config. FORMAT is compiled (the default), json, yaml, toml or nix.
       Prints the result unless -o is given.
   sealconf check <TEMPLATE> [CONFIG]
       Checks a template, or a config against its template.
@@ -80,12 +80,11 @@ fn run(args: &Args) -> Option<Outcome> {
     let builds = args.format.is_some() || args.output.is_some();
     match (command.to_str()?, files.as_slice()) {
         ("build", [template, config]) if !args.ast => {
-            let json = match args.format.as_ref().map(|format| format.to_str()) {
-                None | Some(Some("compiled")) => false,
-                Some(Some("json")) => true,
-                Some(_) => return None,
+            let format = match args.format.as_ref().map(|format| format.to_str()) {
+                None | Some(Some("compiled")) => None,
+                Some(name) => Some(Format::from_name(name?)?),
             };
-            Some(build(template, config, json, args.output.as_deref()))
+            Some(build(template, config, format, args.output.as_deref()))
         }
         ("check", [template]) if !args.ast && !builds => Some(check_template(template)),
         ("check", [template, config]) if !args.ast && !builds => {
@@ -160,10 +159,13 @@ fn load(template_file: &Path, config_file: &Path) -> Result<Loaded, Vec<String>>
     })
 }
 
-fn build(template: &Path, config: &Path, json: bool, output: Option<&Path>) -> Outcome {
+fn build(template: &Path, config: &Path, format: Option<Format>, output: Option<&Path>) -> Outcome {
     let loaded = load(template, config)?;
-    let text = if json {
-        let export = sealconf::to_json(&loaded.root);
+    let text = if let Some(format) = format {
+        let export = sealconf::export(&loaded.root, format).map_err(|errors| {
+            let show = |e: &String| format!("{}: cannot export: {e}", config.display());
+            errors.iter().map(show).collect::<Vec<_>>()
+        })?;
         for warning in &export.warnings {
             eprintln!("warning: {warning}");
         }

@@ -4,6 +4,7 @@ pub mod ast;
 mod config;
 mod error;
 mod eval;
+mod export;
 mod lexer;
 mod output;
 mod parser;
@@ -12,7 +13,8 @@ mod tree;
 mod types;
 
 pub use error::{Diagnostic, Error, Pos, Result, Source};
-pub use output::{Export, FORMAT_VERSION, to_compiled, to_json};
+pub use export::{Export, Format, export};
+pub use output::{FORMAT_VERSION, to_compiled};
 pub use parser::{MAX_NESTING, parse_config, parse_template};
 pub use tree::{Node, check_template, resolve};
 pub use types::Data;
