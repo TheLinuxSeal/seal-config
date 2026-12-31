@@ -1,0 +1,33 @@
+{
+  "name": "seal-config",
+  "displayName": "Seal Config",
+  "description": "Syntax highlighting for Seal Config templates, configs and compiled files",
+  "version": "0.1.0",
+  "publisher": "TheLinuxSeal",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/TheLinuxSeal/seal-config.git",
+    "directory": "editors/vscode"
+  },
+  "engines": { "vscode": "^1.75.0" },
+  "categories": ["Programming Languages"],
+  "keywords": ["sealconf", "slcf", "slcft", "slcfc", "config"],
+  "contributes": {
+    "languages": [
+      {
+        "id": "sealconf",
+        "aliases": ["Seal Config"],
+        "extensions": [".slcft", ".slcf", ".slcfc"],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "sealconf",
+        "scopeName": "source.sealconf",
+        "path": "./syntaxes/sealconf.tmLanguage.json"
+      }
+    ]
+  }
+}

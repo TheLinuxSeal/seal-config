@@ -87,6 +87,10 @@ There are readers for **Rust, Java, Python, C and C++**, none with dependencies.
 See the [reader guide](readers/README.md). For any other language, export to a
 format that it can already read.
 
+## Editor support
+
+[editors/vscode](editors/vscode/README.md) adds syntax highlighting to VS Code.
+
 ## More
 
 - The [specification](SPEC.md) describes the whole language, including local

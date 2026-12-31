@@ -1,0 +1,129 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Seal Config",
+  "scopeName": "source.sealconf",
+  "patterns": [{ "include": "#statement" }],
+  "repository": {
+    "statement": {
+      "patterns": [
+        { "include": "#comment" },
+        { "include": "#return" },
+        { "include": "#value" },
+        { "include": "#range" },
+        { "include": "#keyword" },
+        { "include": "#function" },
+        { "include": "#string" },
+        { "include": "#punctuation" },
+        { "name": "keyword.operator.assignment.sealconf", "match": "=" },
+        { "name": "keyword.operator.wildcard.sealconf", "match": "\\*" },
+        { "name": "variable.other.property.sealconf", "match": "\\b[A-Za-z_][A-Za-z0-9_]*\\b" }
+      ]
+    },
+    "comment": {
+      "name": "comment.line.double-slash.sealconf",
+      "begin": "//",
+      "beginCaptures": { "0": { "name": "punctuation.definition.comment.sealconf" } },
+      "end": "$"
+    },
+    "value": {
+      "comment": "Everything after an `=` that does not open a block",
+      "begin": "=(?!\\s*\\{)",
+      "beginCaptures": { "0": { "name": "keyword.operator.assignment.sealconf" } },
+      "end": "(?=[;{}]|\\bin\\b)",
+      "patterns": [{ "include": "#expression" }]
+    },
+    "return": {
+      "begin": "\\breturn\\b",
+      "beginCaptures": { "0": { "name": "keyword.control.return.sealconf" } },
+      "end": "(?=[;{}])",
+      "patterns": [{ "include": "#expression" }]
+    },
+    "range": {
+      "begin": "\\bin\\b",
+      "beginCaptures": { "0": { "name": "keyword.other.in.sealconf" } },
+      "end": "(?=[;{}])",
+      "patterns": [
+        { "include": "#comment" },
+        { "name": "keyword.operator.range.sealconf", "match": "\\.\\." },
+        { "include": "#number" },
+        { "name": "keyword.operator.arithmetic.sealconf", "match": "-" }
+      ]
+    },
+    "function": {
+      "comment": "A function definition, up to the end of its parameters",
+      "begin": "\\b([A-Za-z_][A-Za-z0-9_]*)\\s*(\\()",
+      "beginCaptures": {
+        "1": { "name": "entity.name.function.sealconf" },
+        "2": { "name": "punctuation.section.parens.begin.sealconf" }
+      },
+      "end": "\\)|(?=[;{}])",
+      "endCaptures": { "0": { "name": "punctuation.section.parens.end.sealconf" } },
+      "patterns": [
+        { "include": "#comment" },
+        { "include": "#keyword" },
+        { "include": "#punctuation" },
+        { "name": "variable.parameter.sealconf", "match": "\\b[A-Za-z_][A-Za-z0-9_]*\\b" }
+      ]
+    },
+    "expression": {
+      "patterns": [
+        { "include": "#comment" },
+        { "include": "#string" },
+        { "include": "#number" },
+        { "name": "variable.language.key.sealconf", "match": "\\$key\\b" },
+        { "include": "#keyword" },
+        {
+          "name": "entity.name.function.sealconf",
+          "match": "\\b[A-Za-z_][A-Za-z0-9_]*(?=\\s*\\()"
+        },
+        { "name": "keyword.operator.assignment.sealconf", "match": "=" },
+        { "name": "keyword.operator.arithmetic.sealconf", "match": "[-+*/]" },
+        { "include": "#punctuation" },
+        { "name": "variable.other.sealconf", "match": "\\b[A-Za-z_][A-Za-z0-9_]*\\b" }
+      ]
+    },
+    "keyword": {
+      "patterns": [
+        { "name": "storage.modifier.local.sealconf", "match": "\\blocal\\b" },
+        {
+          "name": "storage.type.sealconf",
+          "match": "\\b(?:obj|u8|u16|u32|u64|i8|i16|i32|i64|f32|f64|bool|string)\\b"
+        },
+        { "name": "constant.language.boolean.sealconf", "match": "\\b(?:true|false)\\b" }
+      ]
+    },
+    "number": {
+      "patterns": [
+        { "name": "constant.numeric.hex.sealconf", "match": "\\b0x[0-9A-Fa-f]+\\b" },
+        {
+          "name": "constant.numeric.decimal.sealconf",
+          "match": "\\b(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?(?:[eE][-+]?[0-9]+)?\\b"
+        }
+      ]
+    },
+    "string": {
+      "name": "string.quoted.double.sealconf",
+      "begin": "\"",
+      "beginCaptures": { "0": { "name": "punctuation.definition.string.begin.sealconf" } },
+      "end": "(\")|($)",
+      "endCaptures": {
+        "1": { "name": "punctuation.definition.string.end.sealconf" },
+        "2": { "name": "invalid.illegal.unclosed-string.sealconf" }
+      },
+      "patterns": [
+        {
+          "name": "constant.character.escape.sealconf",
+          "match": "\\\\(?:[\"\\\\nrt]|u\\{[0-9A-Fa-f]+\\})"
+        },
+        { "name": "invalid.illegal.escape.sealconf", "match": "\\\\." }
+      ]
+    },
+    "punctuation": {
+      "patterns": [
+        { "name": "punctuation.terminator.statement.sealconf", "match": ";" },
+        { "name": "punctuation.separator.comma.sealconf", "match": "," },
+        { "name": "punctuation.accessor.sealconf", "match": "\\." }
+      ]
+    }
+  }
+}
