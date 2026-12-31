@@ -1,0 +1,13 @@
+networking = {
+    hostName = "laptop";
+    firewall.allowedTCPPorts = [80, 443];
+}
+services.openssh.enable = true;
+environment.systemPackages = ["git", "python3Packages.requests"];
+programs.zsh.enable = true;
+users.users.sam = {
+    isNormalUser = true;
+    extraGroups = ["wheel"];
+    shell = "zsh";
+}
+system.stateVersion = "26.11";

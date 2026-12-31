@@ -19,15 +19,64 @@
         default = sealconf;
       });
 
+      # Adds `seal-config.src`, the Seal Config files with settings for the system.
+      nixosModules.default = import ./nix/nixos.nix { inherit (self) packages; };
+
       # Adds `pkgs.sealconf`.
       overlays.default = final: _: { sealconf = final.callPackage ./package.nix { }; };
 
-      checks = forEachSystem (system: {
-        inherit (self.packages.${system}) sealconf;
-        example = self.packages.${system}.sealconf.compile {
+      checks = forEachSystem (system': {
+        inherit (self.packages.${system'}) sealconf;
+        example = self.packages.${system'}.sealconf.compile {
           template = ./tests/cases/check/ok/spec_example/template.slcft;
           config = ./tests/cases/check/ok/spec_example/config.slcf;
         };
+        nixos =
+          let
+            # Declares an option, and adds a file that sets it.
+            greeting =
+              { lib, config, ... }:
+              {
+                imports = [ self.nixosModules.default ];
+                options.my.greeting = lib.mkOption { type = lib.types.str; };
+                config = {
+                  seal-config.src = [ ./nix/example/greeting.slcf ];
+                  environment.etc.greeting.text = config.my.greeting;
+                };
+              };
+            system = nixpkgs.lib.nixosSystem {
+              modules = [
+                self.nixosModules.default
+                greeting
+                (
+                  { pkgs, ... }:
+                  {
+                    seal-config.src = [ ./nix/example/system.slcf ];
+                    seal-config.modules = [ greeting ];
+                    environment.systemPackages = [ pkgs.hello ];
+                    nixpkgs.hostPlatform = "x86_64-linux";
+                    boot.loader.grub.enable = false;
+                    fileSystems."/" = {
+                      device = "/dev/vda";
+                      fsType = "ext4";
+                    };
+                  }
+                )
+              ];
+            };
+            inherit (system.config) environment networking users;
+          in
+          assert import ./nix/test.nix { inherit (nixpkgs) lib; };
+          assert networking.hostName == "laptop";
+          assert users.users.sam.shell == system.pkgs.zsh;
+          assert environment.etc.greeting.text == "Hello from laptop";
+          assert nixpkgs.lib.all (name: builtins.elem system.pkgs.${name} environment.systemPackages) [
+            "hello"
+            "git"
+          ];
+          # Evaluates the whole system, but does not build it.
+          assert builtins.isString system.config.system.build.toplevel.drvPath;
+          nixpkgs.legacyPackages.${system'}.emptyFile;
       });
     };
 }

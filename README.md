@@ -129,6 +129,68 @@ A mistake in the config stops the build. `load` builds the config while Nix eval
 which needs `allow-import-from-derivation`; that is on by default. There is also
 `overlays.default`, which adds `pkgs.sealconf`.
 
+### Configure NixOS
+
+Import the module, and list your Seal Config files in `seal-config.src`:
+
+```nix
+{
+  inputs = {
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+    seal-config.url = "github:TheLinuxSeal/seal-config";
+    seal-config.inputs.nixpkgs.follows = "nixpkgs";
+  };
+
+  outputs = { nixpkgs, seal-config, ... }: {
+    nixosConfigurations.laptop = nixpkgs.lib.nixosSystem {
+      modules = [
+        seal-config.nixosModules.default
+        ./hardware-configuration.nix
+        { seal-config.src = [ ./system.slcf ]; }
+      ];
+    };
+  };
+}
+```
+
+```
+networking.hostName = "laptop";
+services.openssh.enable = true;
+environment.systemPackages = ["git", "python3Packages.requests"];
+programs.zsh.enable = true;
+users.users.sam = {
+    isNormalUser = true;
+    extraGroups = ["wheel"];
+    shell = "zsh";
+}
+system.stateVersion = "26.11";
+```
+
+You do not write a template. It is made from the options of your NixOS version, so it
+always matches them. NixOS merges the files with each other and with your Nix modules
+in the usual way, and any module can add files to `seal-config.src`.
+
+- **Packages** are written as text, such as `"git"`. So are files: a path that starts
+  with `./` or `../` is relative to the config, and the file is copied to the Nix store.
+- **Names** that contain a hyphen need quotes: `services."acme-dns".enable = true;`.
+- **Some options cannot be set** from Seal Config: lists of objects, such as
+  `networking.interfaces.<name>.ipv4.addresses`, options without a fixed type, such as
+  `boot.kernelPackages`, and options that mix types, such as text and numbers. Set those in a Nix
+  module. An option also cannot be set to `null`.
+- **Options from other modules**, your own or another flake's, work after you also list
+  the modules that declare them: `seal-config.modules = [ ./my-desktop.nix ];`.
+- **On ARM**, set `seal-config.system = "aarch64-linux";`.
+- The config is built while Nix evaluates, like `load` above.
+
+For suggestions, descriptions and error checking in your editor, put the template next
+to the config, with the same name. Run this again after updating NixOS:
+
+```sh
+nix build .#nixosConfigurations.laptop.config.system.build.sealTemplate -o system.slcft
+```
+
+This file is only for the editor, so add it to `.gitignore`.
+
 ## More
 
 - The [specification](SPEC.md) describes the whole language, including local
