@@ -1,3 +1,6 @@
+// Copyright (c) 2026 TheLinuxSeal
+// SPDX-License-Identifier: MIT (the full text is in Config.java)
+
 package sealconf;
 
 import java.math.BigInteger;

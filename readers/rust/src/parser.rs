@@ -1,3 +1,6 @@
+// Copyright (c) 2026 TheLinuxSeal
+// SPDX-License-Identifier: MIT
+
 use crate::value::{Kind, Value};
 use crate::{Config, Error, FORMAT_VERSION, show_path};
 

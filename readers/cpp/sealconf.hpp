@@ -1,3 +1,6 @@
+// Copyright (c) 2026 TheLinuxSeal
+// SPDX-License-Identifier: MIT (the full text is in sealconf.h)
+
 // Reads compiled Seal Config files (.slcfc). Needs C++11 and the C reader.
 //
 //     sealconfig::Config config = sealconfig::Config::load("game.slcfc");

@@ -1,3 +1,6 @@
+// Copyright (c) 2026 TheLinuxSeal
+// SPDX-License-Identifier: MIT
+
 //! Reads compiled Seal Config files (`.slcfc`).
 //!
 //! ```

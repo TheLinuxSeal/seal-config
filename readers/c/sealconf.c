@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 TheLinuxSeal. SPDX-License-Identifier: MIT. See sealconf.h for the license. */
+
 #include "sealconf.h"
 
 #include <errno.h>

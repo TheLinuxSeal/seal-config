@@ -3,6 +3,7 @@ name = "sealconf"
 version = "0.1.0"
 edition = "2024"
 description = "Parser and compiler for Seal Config"
+license = "MIT"
 publish = false
 
 [lints.rust]

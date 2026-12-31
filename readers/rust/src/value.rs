@@ -1,3 +1,6 @@
+// Copyright (c) 2026 TheLinuxSeal
+// SPDX-License-Identifier: MIT
+
 use crate::Config;
 
 /// Any value in a compiled file. Read it with `Config::get`.

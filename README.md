@@ -93,3 +93,8 @@ format that it can already read.
   variables, functions and the compiled format.
 - `cargo test --workspace` tests the compiler and the Rust reader. The reader guide
   shows how to test the others.
+
+## License
+
+[MIT](LICENSE). You can use the readers in any program, including closed-source ones,
+if you keep the copyright and license notice.
