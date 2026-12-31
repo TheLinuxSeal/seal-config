@@ -55,9 +55,12 @@ pub enum NodeKind<'a> {
     },
     Value {
         ty: ValueType,
+        /// Whether it may be left without a value.
+        optional: bool,
         range: Option<(Val, Val)>,
-        /// The config's value, or else the most specific default. `None` for a
-        /// required field when checking a template alone.
+        /// The config's value, or else the most specific default. `None` for an
+        /// optional field that is not set, and for a required field when checking a
+        /// template alone.
         value: Option<(Source, &'a Expr)>,
     },
     /// The config made a mistake here that has already been reported.
@@ -95,6 +98,18 @@ impl<'a> Tree<'a> {
         )
     }
 
+    /// Whether this is an optional field without a value.
+    pub fn is_unset(&self, id: usize) -> bool {
+        matches!(
+            self.nodes[id].kind,
+            NodeKind::Value {
+                optional: true,
+                value: None,
+                ..
+            }
+        )
+    }
+
     /// The node's path, as text.
     pub fn show(&self, mut id: usize) -> String {
         let mut path = Vec::new();
@@ -113,6 +128,9 @@ impl<'a> Tree<'a> {
             NodeKind::Object { children, .. } => {
                 let mut fields = Vec::new();
                 for &child in children {
+                    if self.is_unset(child) {
+                        continue;
+                    }
                     let name = self.nodes[child].name.to_string();
                     fields.push((name, self.finish(child, values)?));
                 }
@@ -489,12 +507,13 @@ impl<'a> Builder<'a, '_> {
         config: Option<&ConfigNode<'a>>,
         context: Context,
     ) -> Result<NodeKind<'a>> {
-        let mut declared: Option<(ValueType, Pos)> = None;
+        let mut declared: Option<(ValueType, bool, Pos)> = None;
         let mut range: Option<&Range> = None;
         let mut defaults = Vec::new();
         for active in rules {
             let RuleKind::Value {
                 ty: rule_ty,
+                optional,
                 default,
                 range: rule_range,
             } = active.rule.kind
@@ -503,13 +522,15 @@ impl<'a> Builder<'a, '_> {
             };
             if let Some(new) = rule_ty {
                 match declared {
-                    Some((old, pos)) if old != new => {
+                    Some((old, old_optional, pos)) if (old, old_optional) != (new, optional) => {
                         let path = self.show();
-                        let message = format!("`{path}` is already declared as `{old}` at {pos}");
+                        let mark = if old_optional { "?" } else { "" };
+                        let message =
+                            format!("`{path}` is already declared as `{old}{mark}` at {pos}");
                         return Err(Error::new(active.rule.pos, message));
                     }
                     Some(_) => {}
-                    None => declared = Some((new, active.rule.pos)),
+                    None => declared = Some((new, optional, active.rule.pos)),
                 }
             }
             if let Some(new) = rule_range {
@@ -523,7 +544,7 @@ impl<'a> Builder<'a, '_> {
                 defaults.push((active, default));
             }
         }
-        let Some((ty, _)) = declared else {
+        let Some((ty, optional, _)) = declared else {
             // `node` has already checked that some rule declares this field.
             let pos = rules.first().map_or(Pos::START, |active| active.rule.pos);
             return Err(Error::new(
@@ -540,13 +561,18 @@ impl<'a> Builder<'a, '_> {
                 self.mistake(pos, format!("`{}` is a `{ty}`, not an object", self.show()));
                 return Ok(NodeKind::Broken);
             }
-            None if self.applying && default.is_none() => {
+            None if self.applying && default.is_none() && !optional => {
                 self.missing(context);
                 return Ok(NodeKind::Broken);
             }
             None => default.map(|expr| (Source::Template, expr)),
         };
-        Ok(NodeKind::Value { ty, range, value })
+        Ok(NodeKind::Value {
+            ty,
+            optional,
+            range,
+            value,
+        })
     }
 
     fn range(&self, range: &Range, ty: ValueType) -> Result<(Val, Val)> {

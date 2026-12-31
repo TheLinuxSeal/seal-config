@@ -163,6 +163,7 @@ fn field_parts() {
     let stmts = parse_template("u8[] a.[b, *] = [1] in -1..2.5;").unwrap();
     let TemplateStmtKind::Field {
         ty,
+        optional: false,
         path,
         default,
         range,

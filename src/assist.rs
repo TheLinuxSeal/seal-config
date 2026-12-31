@@ -334,13 +334,17 @@ pub fn describe(
                     let dot = if node.is_collection() { "." } else { "" };
                     (format!("obj {path}{dot}{}", node.key_set()), None)
                 }
-                ShapeKind::Value { ty, .. } if !same => {
+                ShapeKind::Value { .. } if !same => {
                     let note = "The default depends on the key.";
-                    (format!("{ty} {path}"), Some(note))
+                    (format!("{} {path}", node.type_name()), Some(note))
                 }
-                ShapeKind::Value { ty, default, .. } => {
-                    let note = default.is_none().then_some("Required: it has no default.");
-                    (format!("{ty} {path}{}", node.rest()), note)
+                ShapeKind::Value { default, .. } => {
+                    let note = match default {
+                        Some(_) => None,
+                        None if node.is_optional() => Some("Optional: left out if it is not set."),
+                        None => Some("Required: it has no default."),
+                    };
+                    (format!("{} {path}{}", node.type_name(), node.rest()), note)
                 }
             };
             (code, note, node.comment.clone())
@@ -420,6 +424,20 @@ impl Shape {
         format!("[{}]", keys.join(", "))
     }
 
+    fn is_optional(&self) -> bool {
+        matches!(self.kind, ShapeKind::Value { optional: true, .. })
+    }
+
+    /// A field's type, as in its declaration.
+    fn type_name(&self) -> String {
+        match &self.kind {
+            ShapeKind::Object { .. } => "obj".to_string(),
+            ShapeKind::Value { ty, optional, .. } => {
+                format!("{ty}{}", if *optional { "?" } else { "" })
+            }
+        }
+    }
+
     /// The part of a field's declaration after its name.
     fn rest(&self) -> String {
         let ShapeKind::Value { default, range, .. } = &self.kind else {
@@ -433,9 +451,10 @@ impl Shape {
     fn detail(&self) -> String {
         match &self.kind {
             ShapeKind::Object { .. } => format!("obj {}", self.key_set()).trim_end().to_string(),
-            ShapeKind::Value { ty, default, .. } => {
-                let required = if default.is_none() { " (required)" } else { "" };
-                format!("{ty}{}{required}", self.rest())
+            ShapeKind::Value { default, .. } => {
+                let required = default.is_none() && !self.is_optional();
+                let required = if required { " (required)" } else { "" };
+                format!("{}{}{required}", self.type_name(), self.rest())
             }
         }
     }
@@ -703,15 +722,18 @@ fn after_eq(statement: &[Token]) -> Option<&[Token]> {
 
 /// Removes a type from the start, if there is one.
 fn without_type(tokens: &[Token]) -> &[Token] {
-    match tokens {
-        [first, rest @ ..] if is_word(first, "obj") => rest,
-        [first, rest @ ..] if TYPES.iter().any(|ty| is_word(first, ty)) => match rest {
-            [open, close, rest @ ..] if open.tok == Tok::LBracket && close.tok == Tok::RBracket => {
-                rest
-            }
-            _ => rest,
-        },
-        _ => tokens,
+    let rest = match tokens {
+        [first, rest @ ..] if is_word(first, "obj") => return rest,
+        [first, rest @ ..] if TYPES.iter().any(|ty| is_word(first, ty)) => rest,
+        _ => return tokens,
+    };
+    let rest = match rest {
+        [open, close, rest @ ..] if open.tok == Tok::LBracket && close.tok == Tok::RBracket => rest,
+        _ => rest,
+    };
+    match rest {
+        [mark, rest @ ..] if mark.tok == Tok::Question => rest,
+        _ => rest,
     }
 }
 

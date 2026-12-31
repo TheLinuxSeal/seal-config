@@ -292,6 +292,19 @@ fn finds_declarations() {
     );
 }
 
+#[test]
+fn knows_optional_fields() {
+    let outline = Outline::new("string[]? tags; u8? level in 0..3; u8 id;").unwrap();
+    let found = suggest("", Pos::START, false, Some(&outline));
+    let details: Vec<&str> = found.iter().map(|s| s.detail.as_str()).collect();
+    assert_eq!(details, ["string[]?", "u8? in 0..3", "u8 (required)", ""]);
+    let found = describe("level", Pos::START, false, Some(&outline)).unwrap();
+    assert_eq!(found.code, "u8? level in 0..3");
+    assert_eq!(found.note, Some("Optional: left out if it is not set."));
+    // The mark does not hide the path after it.
+    assert_eq!(names("string[]? video.|", true), "scale size");
+}
+
 /// Editors ask at any point of any file, so nothing may panic.
 #[test]
 fn survives_every_position() {

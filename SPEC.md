@@ -123,12 +123,19 @@ compiled file.
 
 ```
 u32 max_mem_mb;                  // required: no default
-u8 graphics_level = 0;           // optional: has a default
+string? nickname;                // optional: left out if nothing sets it
+u8 graphics_level = 0;           // has a default
 u8 graphics_level = 0 in 0..3;   // with a constraint
 graphics_level = 1;              // sets the default of a declared field
 ```
 
-- A field without a default must be set by the config.
+- A field without a default must be set by the config, unless it is optional.
+- A `?` after the type makes a field **optional**. If neither the config nor a
+  default sets it, the result does not contain the field at all. Its declaration
+  cannot include a default, but a later statement can still set one, for example
+  for a single key of a collection.
+- Objects always exist, even if all of their fields are left out. The types of
+  locals, parameters and functions cannot be optional.
 - An assignment without a type must refer to a field declared somewhere in the
   template.
 - `in A..B` limits a numeric field to an inclusive range of number literals. It
@@ -239,6 +246,9 @@ Collections are skipped, so a user-defined key can never capture a name. In a
 template, a reference may pass through a collection only by a key that always
 exists, such as `profiles.small.name`. A config may also use keys it has added.
 
+An optional field without a value cannot be used. In a template that includes every
+optional field without a default, because a template must be valid for any config.
+
 **`$key`** is the key of the entry being set, as a string. In
 `string profiles.[*].name = "Profile " + $key;` it is `"small"` for `small`, and
 so on. With nested collections it is the innermost key. It is an error outside a
@@ -335,7 +345,7 @@ This is pure shorthand for writing the statement once per key, so:
 3. Expand key lists in the config, then apply it; reject unknown fields, duplicates and type mismatches.
 4. Determine which keys exist: listed keys plus those the config mentions.
 5. Expand template selectors and choose each field's default by specificity.
-6. Check that every required field has a value.
+6. Check that every required field has a value, and leave out optional fields without one.
 7. Evaluate the values of the config and the remaining defaults, detecting cycles.
 8. Check the range and constraint of every value.
 9. Write the compiled file.
@@ -378,7 +388,8 @@ The first line is `//sealconf VERSION HASH`, followed by one `\n`.
 The body uses config syntax in a canonical form, so equal inputs always produce
 identical output:
 
-- It contains every field of every existing object, and no locals.
+- It contains every field of every existing object, except optional fields that are
+  not set, and no locals.
 - Key lists are expanded; brackets appear only as list values.
 - Expressions are evaluated, and locals and functions are left out.
 - There is no whitespace outside strings, no comment, and no trailing newline.
@@ -408,7 +419,8 @@ must reject, with a line and column:
 - integers outside the range of `i64` and `u64` together, and infinite floats.
 
 When the application asks for a value, the reader must check that it exists and
-fits the requested type. As in the language, an integer can be read as a float.
+fits the requested type. An optional field may be missing, so the application should
+check whether it exists first. As in the language, an integer can be read as a float.
 Floats must be read directly from their text: rounding to `f64` and then to `f32`
 can give a different number.
 
@@ -467,6 +479,7 @@ param      = vtype IDENT ;
 t_stmt     = "obj" t_path END
            | "obj" t_path t_block
            | vtype t_path [ "=" expr ] [ "in" range ] END
+           | vtype "?" t_path [ "in" range ] END
            | t_path "=" expr END
            | t_path t_block ;
 t_block    = [ "=" ] "{" { t_stmt } "}" [ ";" ] ;
@@ -498,7 +511,6 @@ key        = IDENT | STRING ;
 
 - **Outer keys.** With nested collections, `$key` reaches only the innermost
   key. Named captures could expose the others.
-- **Optional fields.** There is no way to express "not set".
 - **Shared shapes.** A shape used in two places must be written twice. Named
   types could solve this.
 - **Schema export.** A template could also be exported as JSON Schema, giving

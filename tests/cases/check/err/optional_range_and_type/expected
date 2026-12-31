@@ -1,0 +1,2 @@
+config:1:5: `a`: 4 is outside the range 0..3
+config:1:12: `b`: expected `u8`, found a string

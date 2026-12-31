@@ -128,6 +128,12 @@ after the config it came from is gone.
 
 Test it with `readers/cpp/test.sh`.
 
+## Optional fields
+
+A template can declare a field as optional, as in `string? nickname;`. If nothing sets
+it, the compiled file does not contain it, and reading it is an error. Check first
+with `contains`, which every reader has (`sealconf_contains` in C).
+
 ## Checking for changes
 
 A compiled file's header holds a hash of the template and config it was made

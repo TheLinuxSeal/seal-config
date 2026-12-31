@@ -198,6 +198,8 @@ pub enum TemplateStmtKind {
     /// `u8 a.b = 1 in 0..3;`
     Field {
         ty: ValueType,
+        /// `u8? a.b;`: left out of the result if nothing sets it.
+        optional: bool,
         path: Path,
         default: Option<Expr>,
         range: Option<Range>,

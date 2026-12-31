@@ -16,6 +16,7 @@
         { "include": "#punctuation" },
         { "name": "keyword.operator.assignment.sealconf", "match": "=" },
         { "name": "keyword.operator.wildcard.sealconf", "match": "\\*" },
+        { "name": "keyword.operator.optional.sealconf", "match": "\\?" },
         { "name": "variable.other.property.sealconf", "match": "\\b[A-Za-z_][A-Za-z0-9_]*\\b" }
       ]
     },

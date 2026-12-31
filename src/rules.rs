@@ -31,6 +31,7 @@ pub enum RuleKind<'a> {
     /// There is a value at `path`. `ty` is `None` for a plain assignment.
     Value {
         ty: Option<ValueType>,
+        optional: bool,
         default: Option<&'a Expr>,
         range: Option<&'a Range>,
     },
@@ -125,6 +126,7 @@ impl<'a> Collector<'a> {
                 TemplateStmtKind::Local(_) | TemplateStmtKind::Function(_) => {}
                 TemplateStmtKind::Field {
                     ty,
+                    optional,
                     path,
                     default,
                     range,
@@ -132,6 +134,7 @@ impl<'a> Collector<'a> {
                     let path = self.declare(prefix, path)?;
                     let kind = RuleKind::Value {
                         ty: Some(*ty),
+                        optional: *optional,
                         default: default.as_ref(),
                         range: range.as_ref(),
                     };
@@ -145,6 +148,7 @@ impl<'a> Collector<'a> {
                     let path = join(prefix, path)?;
                     let kind = RuleKind::Value {
                         ty: None,
+                        optional: false,
                         default: Some(value),
                         range: None,
                     };

@@ -1,0 +1,3 @@
+level = 2;
+p.c.nick = "Set " + p.a.nick;
+volume.effects = level + 1;

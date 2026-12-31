@@ -321,6 +321,10 @@ impl Parser {
             }
         } else if self.at_word("obj") {
             self.advance();
+            if self.at(&Tok::Question) {
+                let message = "objects always exist; make the fields inside it optional instead";
+                return Err(Error::new(self.pos(), message));
+            }
             let path = self.path(PathKind::Declaration)?;
             let body = if self.at_block() {
                 self.template_block()?
@@ -494,7 +498,20 @@ impl Parser {
     }
 
     fn field(&mut self, ty: ValueType) -> Result<TemplateStmtKind> {
+        let optional = self.eat(&Tok::Question);
+        if optional && self.at_function() {
+            let message = "a function always returns a value; remove the `?`";
+            return Err(Error::new(self.pos(), message));
+        }
+        if optional && self.at(&Tok::LBracket) {
+            return Err(Error::new(self.pos(), "the `?` belongs after the `[]`"));
+        }
         let path = self.path(PathKind::Declaration)?;
+        if optional && self.at(&Tok::Eq) {
+            let message = "an optional field cannot have a default here, because it would \
+                           never be left out; remove the `?`";
+            return Err(Error::new(self.pos(), message));
+        }
         let default = if self.eat(&Tok::Eq) {
             Some(self.expr()?)
         } else {
@@ -515,6 +532,7 @@ impl Parser {
         self.end()?;
         Ok(TemplateStmtKind::Field {
             ty,
+            optional,
             path,
             default,
             range,

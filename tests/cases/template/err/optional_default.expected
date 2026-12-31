@@ -1,0 +1,1 @@
+1:7: an optional field cannot have a default here, because it would never be left out; remove the `?`

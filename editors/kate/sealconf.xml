@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE language>
-<language name="Seal Config" section="Configuration" version="1" kateversion="5.62"
+<language name="Seal Config" section="Configuration" version="2" kateversion="5.62"
           extensions="*.slcft;*.slcf;*.slcfc" casesensitive="1"
           author="TheLinuxSeal" license="MIT">
   <highlighting>
@@ -42,7 +42,7 @@
         <DetectIdentifier/>
         <DetectChar attribute="Symbol" context="#stay" char="{" beginRegion="Block"/>
         <DetectChar attribute="Symbol" context="#stay" char="}" endRegion="Block"/>
-        <AnyChar attribute="Symbol" context="#stay" String="=;,.[]()+-*/"/>
+        <AnyChar attribute="Symbol" context="#stay" String="=;,.[]()+-*/?"/>
       </context>
       <context name="Comment" attribute="Comment" lineEndContext="#pop">
         <DetectSpaces/>

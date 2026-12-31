@@ -1,0 +1,12 @@
+string? domain;
+u8? level in 0..3;
+string[]? tags;
+bool on = true;
+obj only { u8? x; }
+obj p.[a, b, *] {
+    string? nick;
+    u8 size = 1;
+}
+p.a.nick = "Default for one key";
+u8? volume.[music, effects, *];
+string first = p.a.nick;

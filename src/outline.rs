@@ -33,7 +33,8 @@ pub(crate) enum ShapeKind {
     },
     Value {
         ty: ValueType,
-        /// As written in the template. `None` for a required field.
+        optional: bool,
+        /// As written in the template. `None` for a required or optional field.
         default: Option<String>,
         range: Option<String>,
     },
@@ -64,8 +65,14 @@ fn shape(tree: &Tree, id: usize, source: &Source) -> Shape {
             children: children.iter().map(|&id| shape(tree, id, source)).collect(),
             collection: *collection,
         },
-        NodeKind::Value { ty, range, value } => ShapeKind::Value {
+        NodeKind::Value {
+            ty,
+            optional,
+            range,
+            value,
+        } => ShapeKind::Value {
             ty: *ty,
+            optional: *optional,
             default: value.map(|(_, expr)| source.expression(expr.pos)),
             range: range
                 .as_ref()

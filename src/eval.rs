@@ -184,7 +184,10 @@ impl<'a, 't> Evaluator<'a, 't> {
     // Definitions. Each is evaluated at most once.
 
     fn field(&mut self, id: usize) {
-        let NodeKind::Value { ty, range, value } = &self.tree.nodes[id].kind else {
+        let NodeKind::Value {
+            ty, range, value, ..
+        } = &self.tree.nodes[id].kind
+        else {
             return;
         };
         let Some((source, expr)) = value else {
@@ -547,6 +550,17 @@ impl<'a, 't> Evaluator<'a, 't> {
             }
             NodeKind::Value { ty, .. } => *ty,
         };
+        if self.tree.is_unset(id) {
+            let path = self.tree.show(id);
+            let message = match source {
+                // The template must be valid for every config.
+                Source::Template => {
+                    format!("`{path}` is optional, so a template cannot refer to it")
+                }
+                Source::Config => format!("`{path}` is optional, and it is not set"),
+            };
+            return stop(source, pos, message);
+        }
         self.reading.insert(Item::Field(id));
         if matches!(self.fields[id], Some(State::Active)) {
             return stop(

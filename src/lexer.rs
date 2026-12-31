@@ -28,6 +28,8 @@ pub enum Tok {
     Minus,
     Star,
     Slash,
+    /// After the type of an optional field.
+    Question,
     Eof,
 }
 
@@ -54,6 +56,7 @@ impl fmt::Display for Tok {
             Tok::Minus => "-",
             Tok::Star => "*",
             Tok::Slash => "/",
+            Tok::Question => "?",
         };
         write!(f, "`{symbol}`")
     }
@@ -180,6 +183,7 @@ impl<'a> Lexer<'a> {
             '-' => Tok::Minus,
             '*' => Tok::Star,
             '/' => Tok::Slash,
+            '?' => Tok::Question,
             _ => return Err(Error::new(pos, format!("unexpected character {c:?}"))),
         })
     }

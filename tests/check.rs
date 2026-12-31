@@ -103,6 +103,24 @@ fn output_order() {
 }
 
 #[test]
+fn exports_leave_out_unset_fields() {
+    let (template, config) = ("string? a; obj o { u8? b; } u8[]? c;", "c = [1];");
+    let expected = [
+        (Format::Json, "{\n  \"o\": {},\n  \"c\": [1]\n}\n"),
+        (Format::Yaml, "o: {}\nc: [1]\n"),
+        (Format::Toml, "c = [1]\n\n[o]\n"),
+        (Format::Nix, "{\n  o = { };\n  c = [ 1 ];\n}\n"),
+    ];
+    for (format, expected) in expected {
+        let text = export(&load(template, config).unwrap(), format)
+            .unwrap()
+            .text;
+        assert!(text.ends_with(expected), "{text}");
+        assert!(!text.contains("null"), "{text}");
+    }
+}
+
+#[test]
 fn json_export() {
     let template = r#"
         u64 big; i64 low; f32 f; f64[] floats; bool b; string s;
