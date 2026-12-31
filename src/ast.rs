@@ -136,6 +136,8 @@ pub enum ExprKind {
     CurrentKey,
     Ref(Vec<Key>),
     List(Vec<Expr>),
+    /// `[{ a = 1; }]`. Only ever the whole value of an assignment, and never empty.
+    Objects(Vec<ObjectItem>),
     Call(Key, Vec<Expr>),
     Neg(Box<Expr>),
     /// Operators of equal precedence, applied left to right. Kept flat so that
@@ -154,6 +156,13 @@ pub enum BinaryOp {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Op {
     pub kind: BinaryOp,
+    pub pos: Pos,
+}
+
+/// One `{ ... }` in a list of objects.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ObjectItem {
+    pub body: Vec<ConfigStmt>,
     pub pos: Pos,
 }
 
@@ -207,6 +216,13 @@ pub enum TemplateStmtKind {
     /// `obj a.b = { ... }`; the body is empty for `obj a.b;`
     Object {
         path: Path,
+        body: Vec<TemplateStmt>,
+    },
+    /// `obj[] a.b { ... }`
+    Objects {
+        optional: bool,
+        path: Path,
+        /// What every item contains.
         body: Vec<TemplateStmt>,
     },
     /// `a.b = 1;`

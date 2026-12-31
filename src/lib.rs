@@ -25,6 +25,9 @@ pub use parser::{MAX_NESTING, parse_config, parse_template};
 pub use tree::{Node, check_template, resolve};
 pub use types::Data;
 
+/// The fields of an object with their names, in order.
+pub type Fields = Vec<(String, Node)>;
+
 /// The most fields and objects a template or config may expand to. Nested key
 /// lists multiply, so a small file could otherwise use unlimited memory.
 pub const MAX_FIELDS: usize = 1_000_000;

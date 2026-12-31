@@ -1,0 +1,2 @@
+config:1:13: `a` is a list of objects, so an expression cannot use it
+config:1:22: `a` is a list of objects, so an expression cannot use it

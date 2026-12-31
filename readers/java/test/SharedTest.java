@@ -113,6 +113,10 @@ public final class SharedTest {
         return "[" + out + "]";
     }
 
+    private static String showKeys(Config object) {
+        return list(object.keys(), SharedTest::quote);
+    }
+
     private static String bits(float value) {
         return String.format("%08x", Float.floatToRawIntBits(value));
     }
@@ -172,7 +176,11 @@ public final class SharedTest {
             case "string[]":
                 return list(config.getStringList(path), SharedTest::quote);
             case "object":
-                return list(config.getObject(path).keys(), SharedTest::quote);
+                return showKeys(config.getObject(path));
+            case "object[]":
+                return list(config.getObjectList(path), SharedTest::showKeys);
+            case "length":
+                return String.valueOf(config.length(path));
             case "contains":
                 return String.valueOf(config.contains(path));
             default:

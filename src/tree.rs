@@ -9,17 +9,19 @@
 use crate::ast::*;
 use crate::config::{Children, ConfigKind, ConfigNode, merge};
 use crate::eval::evaluate;
-use crate::parser::show_path;
+use crate::parser::{Part, show_key, show_path};
 use crate::rules::{Definitions, Rule, RuleKind, Step, collect};
 use crate::types::{Data, Val, convert_number};
-use crate::{Diagnostic, Error, MAX_FIELDS, Pos, Result, Source};
+use crate::{Diagnostic, Error, Fields, MAX_FIELDS, Pos, Result, Source};
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 
 /// The final result: every field with its value, in output order.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Node {
-    Object(Vec<(String, Node)>),
+    Object(Fields),
+    /// A list of objects.
+    List(Vec<Fields>),
     Value(Data),
 }
 
@@ -35,7 +37,8 @@ pub const ROOT: usize = 0;
 
 #[derive(Debug)]
 pub struct TreeNode<'a> {
-    pub name: &'a str,
+    /// Its last step from the root.
+    pub part: Part<'a>,
     pub parent: Option<usize>,
     /// Whether this is a collection key that the template does not list.
     pub optional: bool,
@@ -63,22 +66,43 @@ pub enum NodeKind<'a> {
         /// template alone.
         value: Option<(Source, &'a Expr)>,
     },
+    /// A list of objects.
+    List {
+        /// Whether it may be left without a value.
+        optional: bool,
+        /// `None` if nothing sets the list.
+        items: Option<Vec<usize>>,
+        /// The template's default, if it has one.
+        default: Option<&'a Expr>,
+        /// Stands for any item, when checking a template alone.
+        any: Option<usize>,
+    },
     /// The config made a mistake here that has already been reported.
     Broken,
 }
 
+impl<'a> TreeNode<'a> {
+    /// Its key. Empty for an item of a list.
+    pub fn name(&self) -> &'a str {
+        match self.part {
+            Part::Key(name) => name,
+            Part::Item(_) => "",
+        }
+    }
+}
+
 impl<'a> Tree<'a> {
-    fn add(&mut self, name: &'a str, parent: Option<usize>, optional: bool) -> usize {
+    fn add(&mut self, part: Part<'a>, parent: Option<usize>, optional: bool) -> usize {
         let id = self.nodes.len();
         self.nodes.push(TreeNode {
-            name,
+            part,
             parent,
             optional,
             pos: Pos::START,
             explicit: false,
             kind: NodeKind::Broken,
         });
-        if let Some(parent) = parent {
+        if let (Some(parent), Part::Key(name)) = (parent, part) {
             self.index.insert((parent, name), id);
         }
         id
@@ -106,6 +130,10 @@ impl<'a> Tree<'a> {
                 optional: true,
                 value: None,
                 ..
+            } | NodeKind::List {
+                optional: true,
+                items: None,
+                ..
             }
         )
     }
@@ -114,7 +142,7 @@ impl<'a> Tree<'a> {
     pub fn show(&self, mut id: usize) -> String {
         let mut path = Vec::new();
         while let Some(parent) = self.nodes[id].parent {
-            path.push(self.nodes[id].name);
+            path.push(self.nodes[id].part);
             id = parent;
         }
         path.reverse();
@@ -125,20 +153,28 @@ impl<'a> Tree<'a> {
     /// cannot happen once evaluation has succeeded.
     fn finish(&self, id: usize, values: &[Option<Val>]) -> Option<Node> {
         Some(match &self.nodes[id].kind {
-            NodeKind::Object { children, .. } => {
-                let mut fields = Vec::new();
-                for &child in children {
-                    if self.is_unset(child) {
-                        continue;
-                    }
-                    let name = self.nodes[child].name.to_string();
-                    fields.push((name, self.finish(child, values)?));
-                }
-                Node::Object(fields)
+            NodeKind::Object { children, .. } => Node::Object(self.fields(children, values)?),
+            NodeKind::List { items, .. } => {
+                let item = |&id: &usize| match &self.nodes[id].kind {
+                    NodeKind::Object { children, .. } => self.fields(children, values),
+                    _ => None,
+                };
+                Node::List(items.as_ref()?.iter().map(item).collect::<Option<_>>()?)
             }
             NodeKind::Value { ty, .. } => Node::Value(values[id].as_ref()?.data(*ty)?),
             NodeKind::Broken => return None,
         })
+    }
+
+    fn fields(&self, children: &[usize], values: &[Option<Val>]) -> Option<Fields> {
+        let mut fields = Vec::new();
+        for &child in children {
+            if !self.is_unset(child) {
+                let name = self.nodes[child].name().to_string();
+                fields.push((name, self.finish(child, values)?));
+            }
+        }
+        Some(fields)
     }
 }
 
@@ -150,13 +186,23 @@ pub fn check_template(template: &[TemplateStmt]) -> Result<()> {
 /// Builds the tree of a template alone, without evaluating anything.
 pub fn template_tree(template: &[TemplateStmt]) -> Result<Tree<'_>> {
     let defs = Definitions::of_template(template)?;
-    build(&collect(template, &defs)?, None, &mut Vec::new())
+    build_alone(&collect(template, &defs)?)
+}
+
+fn build_alone<'a>(rules: &[Rule<'a>]) -> Result<Tree<'a>> {
+    let mut mistakes = Vec::new();
+    let tree = build(rules, None, &mut 0, &mut mistakes)?;
+    // These can only be in the items of a default.
+    match mistakes.into_iter().map(|e| e.error).min_by_key(|e| e.pos) {
+        Some(first) => Err(first),
+        None => Ok(tree),
+    }
 }
 
 fn check_rules(template: &[TemplateStmt]) -> Result<(Definitions<'_>, Vec<Rule<'_>>)> {
     let defs = Definitions::of_template(template)?;
     let rules = collect(template, &defs)?;
-    let tree = build(&rules, None, &mut Vec::new())?;
+    let tree = build_alone(&rules)?;
     match evaluate(&tree, &defs, None) {
         Ok(_) => Ok((defs, rules)),
         Err(errors) => match errors.into_iter().map(|e| e.error).min_by_key(|e| e.pos) {
@@ -178,19 +224,20 @@ pub fn resolve(
     let (template_defs, rules) = check_rules(template).map_err(template_error)?;
     let config_defs = Definitions::of_config(config).map_err(config_error)?;
 
-    let mut mistakes = Vec::new();
-    let root = ConfigNode {
-        pos: Pos::START,
-        list_pos: None,
-        kind: ConfigKind::Object(merge(config, &mut mistakes).map_err(config_error)?),
-    };
-    let tree = build(&rules, Some(&root), &mut mistakes).map_err(template_error)?;
-    let values = evaluate(&tree, &template_defs, Some(&config_defs));
-
+    let (mut count, mut mistakes) = (0, Vec::new());
+    let children = merge(config, &[], &mut count, &mut mistakes).map_err(config_error)?;
     let mut errors: Vec<Diagnostic> = mistakes
         .into_iter()
         .map(|e| Source::Config.error(e))
         .collect();
+    let root = ConfigNode {
+        pos: Pos::START,
+        list_pos: None,
+        kind: ConfigKind::Object(children),
+    };
+    let tree = build(&rules, Some(&root), &mut count, &mut errors).map_err(template_error)?;
+    let values = evaluate(&tree, &template_defs, Some(&config_defs));
+
     match values {
         Ok(values) if errors.is_empty() => {
             return tree.finish(ROOT, &values).ok_or_else(|| {
@@ -205,12 +252,14 @@ pub fn resolve(
     Err(errors)
 }
 
-/// `config` is `None` when checking the template alone. Mistakes in the config
-/// are added to `errors`; an `Err` is a mistake in the template.
+/// `config` is `None` when checking the template alone. Mistakes in the config,
+/// and in the items of a template's lists, are added to `errors`; an `Err` is any
+/// other mistake in the template.
 fn build<'a>(
     rules: &[Rule<'a>],
     config: Option<&ConfigNode<'a>>,
-    errors: &mut Vec<Error>,
+    count: &mut usize,
+    errors: &mut Vec<Diagnostic>,
 ) -> Result<Tree<'a>> {
     let active = rules.iter().map(|rule| Active {
         rule,
@@ -218,7 +267,9 @@ fn build<'a>(
     });
     let mut builder = Builder {
         applying: config.is_some(),
+        source: Source::Config,
         path: Vec::new(),
+        count,
         tree: Tree::default(),
         errors,
     };
@@ -226,7 +277,7 @@ fn build<'a>(
         pos: Pos::START,
         new_key: None,
     };
-    let root = builder.tree.add("", None, false);
+    let root = builder.tree.add(Part::Key(""), None, false);
     builder.tree.nodes[root].kind = builder.node(root, active.collect(), config, context)?;
     Ok(builder.tree)
 }
@@ -257,10 +308,17 @@ struct Context {
 }
 
 struct Builder<'a, 'e> {
+    /// Whether the fields being built must have values, unlike when checking a
+    /// template alone.
     applying: bool,
-    path: Vec<&'a str>,
+    /// Which file sets the fields being built. This is the template inside the
+    /// items of a default.
+    source: Source,
+    path: Vec<Part<'a>>,
     tree: Tree<'a>,
-    errors: &'e mut Vec<Error>,
+    /// How many fields the config has set so far.
+    count: &'e mut usize,
+    errors: &'e mut Vec<Diagnostic>,
 }
 
 impl<'a> Builder<'a, '_> {
@@ -280,6 +338,14 @@ impl<'a> Builder<'a, '_> {
         if depth > 0 && !rules.iter().any(|active| active.rule.declares()) {
             let message = format!("`{}` is not declared", self.show());
             return Err(Error::new(first_pos, message));
+        }
+
+        let is_list = |active: &&Active| {
+            active.rule.path.len() == depth && matches!(active.rule.kind, RuleKind::Objects { .. })
+        };
+        if let Some(list) = rules.iter().find(is_list) {
+            let first = list.rule;
+            return self.objects(id, &rules, first, config, context);
         }
 
         let is_value = |active: &&Active| {
@@ -338,7 +404,7 @@ impl<'a> Builder<'a, '_> {
             let name = match active.rule.path.get(depth) {
                 None => continue,
                 Some(Step::Key(key)) => key.name.as_str(),
-                Some(Step::List(_) | Step::All) => {
+                Some(Step::List(_) | Step::All | Step::Item) => {
                     let path = self.show();
                     let message =
                         format!("`{path}` has no key set; declare one with `obj {path}.[...]`");
@@ -366,7 +432,7 @@ impl<'a> Builder<'a, '_> {
         }
         let mut nodes = Vec::new();
         for (name, rules) in fields {
-            let child = self.tree.add(name, Some(id), false);
+            let child = self.tree.add(Part::Key(name), Some(id), false);
             self.child(child, rules, config.get(name), context)?;
             nodes.push(child);
         }
@@ -405,7 +471,7 @@ impl<'a> Builder<'a, '_> {
                 let named = match active.rule.path.get(depth) {
                     Some(Step::Key(key)) => std::slice::from_ref(*key),
                     Some(Step::List(list)) => list.keys.as_slice(),
-                    Some(Step::All) | None => &[],
+                    Some(Step::All | Step::Item) | None => &[],
                 };
                 for key in named {
                     if seen.insert(&key.name) {
@@ -428,6 +494,7 @@ impl<'a> Builder<'a, '_> {
                     Step::Key(key) => (key.name == name).then_some(2),
                     Step::List(list) => list.keys.iter().any(|key| key.name == name).then_some(1),
                     Step::All => Some(0),
+                    Step::Item => None,
                 }?;
                 let mut active = active.clone();
                 active.rank.push(rank);
@@ -441,7 +508,9 @@ impl<'a> Builder<'a, '_> {
             {
                 context.new_key = Some((depth + 1, set.pos));
             }
-            let child = self.tree.add(name, Some(id), !listed.contains(name));
+            let child = self
+                .tree
+                .add(Part::Key(name), Some(id), !listed.contains(name));
             self.child(child, matching, set, context)?;
             let key = key_set.keys.iter().find(|key| key.name == name);
             let node = &mut self.tree.nodes[child];
@@ -484,7 +553,7 @@ impl<'a> Builder<'a, '_> {
         config: Option<&ConfigNode<'a>>,
         context: Context,
     ) -> Result<()> {
-        self.path.push(self.tree.nodes[id].name);
+        self.path.push(self.tree.nodes[id].part);
         let depth = self.path.len();
         let own = |active: &&Active| active.rule.declares() && active.rule.path.len() == depth;
         let own_rule = rules.iter().find(own);
@@ -499,6 +568,167 @@ impl<'a> Builder<'a, '_> {
         self.tree.nodes[id].kind = self.node(id, rules, config, context)?;
         self.path.pop();
         Ok(())
+    }
+
+    /// Builds a list of objects. `first` is a rule that declares it.
+    fn objects(
+        &mut self,
+        id: usize,
+        rules: &[Active<'a, '_>],
+        first: &Rule<'a>,
+        config: Option<&ConfigNode<'a>>,
+        context: Context,
+    ) -> Result<NodeKind<'a>> {
+        let depth = self.path.len();
+        let RuleKind::Objects { optional } = first.kind else {
+            return Ok(NodeKind::Broken);
+        };
+        let mut defaults = Vec::new();
+        let mut item_rules = Vec::new();
+        for active in rules {
+            let rule = active.rule;
+            let other = match (rule.path.get(depth), &rule.kind) {
+                (Some(Step::Item), _) => {
+                    item_rules.push(active.clone());
+                    continue;
+                }
+                (Some(_), _) | (None, RuleKind::Object { declares: false }) => {
+                    let message = format!(
+                        "`{}` is a list of objects, so a path cannot point into it",
+                        self.show()
+                    );
+                    return Err(Error::new(rule.pos, message));
+                }
+                (None, RuleKind::Objects { optional: new }) if *new == optional => continue,
+                (None, RuleKind::Objects { .. }) => {
+                    let mark = if optional { "?" } else { "" };
+                    let (path, pos) = (self.show(), first.pos);
+                    let message = format!("`{path}` is already declared as `obj[]{mark}` at {pos}");
+                    return Err(Error::new(rule.pos, message));
+                }
+                (
+                    None,
+                    RuleKind::Value {
+                        ty: None, default, ..
+                    },
+                ) => {
+                    defaults.extend(default.map(|default| (active, default)));
+                    continue;
+                }
+                (None, RuleKind::Value { .. }) => "a value",
+                (None, RuleKind::Object { .. } | RuleKind::KeySet(_)) => "an object",
+            };
+            let path = self.show();
+            let message = format!("`{path}` is used as both a list of objects and {other}");
+            return Err(Error::new(rule.pos.max(first.pos), message));
+        }
+        let default = self.most_specific(&defaults)?;
+
+        // Check what any item could contain, even if there are none.
+        let any = match self.applying {
+            true => None,
+            false => Some(self.item(id, None, &item_rules, None, context)?),
+        };
+        let (source, value) = match config.map(|config| (&config.kind, config.pos)) {
+            Some((ConfigKind::Value(expr), _)) => (self.source, Some(*expr)),
+            Some((ConfigKind::Object(_), pos)) => {
+                let path = self.show();
+                let message = format!("`{path}` is a list of objects; write `[{{ ... }}]`");
+                self.mistake(pos, message);
+                return Ok(NodeKind::Broken);
+            }
+            None => (Source::Template, default),
+        };
+        let Some(value) = value else {
+            if self.applying && !optional {
+                self.missing(context);
+                return Ok(NodeKind::Broken);
+            }
+            let items = None;
+            return Ok(NodeKind::List {
+                optional,
+                items,
+                default,
+                any,
+            });
+        };
+
+        let outer = (self.source, self.applying);
+        (self.source, self.applying) = (source, true);
+        let items = self.items(id, value, &item_rules);
+        (self.source, self.applying) = outer;
+        Ok(match items? {
+            None => NodeKind::Broken,
+            items => NodeKind::List {
+                optional,
+                items,
+                default,
+                any,
+            },
+        })
+    }
+
+    /// Builds the items of a list's value. `None` if it is not a list of objects.
+    fn items(
+        &mut self,
+        list: usize,
+        value: &'a Expr,
+        rules: &[Active<'a, '_>],
+    ) -> Result<Option<Vec<usize>>> {
+        let items = match &value.kind {
+            ExprKind::Objects(items) => items.as_slice(),
+            ExprKind::List(items) if items.is_empty() => &[],
+            _ => {
+                let path = self.show();
+                let message = format!("`{path}` is a list of objects; write `[{{ ... }}]`");
+                self.mistake(value.pos, message);
+                return Ok(None);
+            }
+        };
+        let mut nodes = Vec::new();
+        for (index, item) in items.iter().enumerate() {
+            self.path.push(Part::Item(Some(index)));
+            let mut mistakes = Vec::new();
+            let children = merge(&item.body, &self.path, self.count, &mut mistakes);
+            self.path.pop();
+            for error in mistakes {
+                self.mistake(error.pos, error.message);
+            }
+            let children = match children {
+                Ok(children) => children,
+                Err(error) => {
+                    self.mistake(error.pos, error.message);
+                    return Ok(None);
+                }
+            };
+            let config = ConfigNode {
+                pos: item.pos,
+                list_pos: None,
+                kind: ConfigKind::Object(children),
+            };
+            let context = Context {
+                pos: item.pos,
+                new_key: None,
+            };
+            nodes.push(self.item(list, Some(index), rules, Some(&config), context)?);
+        }
+        Ok(Some(nodes))
+    }
+
+    fn item(
+        &mut self,
+        list: usize,
+        index: Option<usize>,
+        rules: &[Active<'a, '_>],
+        config: Option<&ConfigNode<'a>>,
+        context: Context,
+    ) -> Result<usize> {
+        let part = Part::Item(index);
+        let id = self.tree.add(part, Some(list), false);
+        self.path.push(part);
+        self.tree.nodes[id].kind = self.node(id, rules.to_vec(), config, context)?;
+        self.path.pop();
+        Ok(id)
     }
 
     fn value(
@@ -556,7 +786,7 @@ impl<'a> Builder<'a, '_> {
         let default = self.most_specific(&defaults)?;
 
         let value = match config.map(|config| (&config.kind, config.pos)) {
-            Some((ConfigKind::Value(expr), _)) => Some((Source::Config, *expr)),
+            Some((ConfigKind::Value(expr), _)) => Some((self.source, *expr)),
             Some((ConfigKind::Object(_), pos)) => {
                 self.mistake(pos, format!("`{}` is a `{ty}`, not an object", self.show()));
                 return Ok(NodeKind::Broken);
@@ -622,23 +852,20 @@ impl<'a> Builder<'a, '_> {
 
     fn show_child(&self, name: &'a str) -> String {
         let mut path = self.path.clone();
-        path.push(name);
+        path.push(Part::Key(name));
         show_path(&path)
     }
 
     fn unknown_key(&self, name: &str, key_set: &KeyList) -> String {
-        let keys: Vec<String> = key_set
-            .keys
-            .iter()
-            .map(|key| show_path(&[&key.name]))
-            .collect();
+        let keys: Vec<String> = key_set.keys.iter().map(|key| show_key(&key.name)).collect();
         let (path, keys) = (self.show(), keys.join(", "));
         format!("`{path}` has no key {name:?}; its keys are {keys}")
     }
 
-    /// Records a mistake in the config.
+    /// Records a mistake in the values being applied.
     fn mistake(&mut self, pos: Pos, message: String) {
-        self.errors.push(Error::new(pos, message));
+        self.errors
+            .push(self.source.error(Error::new(pos, message)));
     }
 
     fn missing(&mut self, context: Context) {
@@ -648,7 +875,9 @@ impl<'a> Builder<'a, '_> {
         };
         // The key may be a misspelling of an existing one, so say it is new.
         let collection = show_path(&self.path[..depth - 1]);
-        let key = self.path[depth - 1];
+        let Part::Key(key) = self.path[depth - 1] else {
+            return;
+        };
         let field = &self.path[depth..];
         let message = if field.is_empty() {
             format!("new key {key:?} in `{collection}` has no value")

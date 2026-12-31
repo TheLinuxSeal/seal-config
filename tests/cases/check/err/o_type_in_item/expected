@@ -1,0 +1,2 @@
+config:1:12: `a.0.x`: expected `u8`, found a string
+config:1:33: `a.1.y`: 9 is outside the range 0..3

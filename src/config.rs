@@ -2,7 +2,7 @@
 //! looks at the template.
 
 use crate::ast::*;
-use crate::parser::show_path;
+use crate::parser::{Part, show_path};
 use crate::rules::check_depth;
 use crate::{Error, MAX_FIELDS, Pos, Result};
 use std::collections::BTreeMap;
@@ -25,13 +25,19 @@ pub enum ConfigKind<'a> {
     Object(Children<'a>),
 }
 
-/// Merges a config. Mistakes are added to `errors`; an `Err` means that the
-/// config is too large or too deep to continue.
-pub fn merge<'a>(stmts: &'a [ConfigStmt], errors: &mut Vec<Error>) -> Result<Children<'a>> {
+/// Merges a config, or one item of a list of objects at `path`. Mistakes are added
+/// to `errors`; an `Err` means that the config is too large or too deep to
+/// continue. `count` is the number of fields set so far.
+pub fn merge<'a>(
+    stmts: &'a [ConfigStmt],
+    path: &[Part<'a>],
+    count: &mut usize,
+    errors: &mut Vec<Error>,
+) -> Result<Children<'a>> {
     let mut root = Children::new();
     let mut merger = Merger {
-        path: Vec::new(),
-        count: 0,
+        path: path.to_vec(),
+        count,
         errors,
     };
     merger.stmts(&mut root, stmts)?;
@@ -45,8 +51,8 @@ enum Content<'a> {
 }
 
 struct Merger<'a, 'e> {
-    path: Vec<&'a str>,
-    count: usize,
+    path: Vec<Part<'a>>,
+    count: &'e mut usize,
     errors: &'e mut Vec<Error>,
 }
 
@@ -78,12 +84,12 @@ impl<'a> Merger<'a, '_> {
             Segment::List(list) => (list.keys.as_slice(), Some(list.pos)),
         };
         for key in keys {
-            self.count += 1;
-            if self.count > MAX_FIELDS {
+            *self.count += 1;
+            if *self.count > MAX_FIELDS {
                 let message = format!("config sets more than {MAX_FIELDS} fields");
                 return Err(Error::new(key.pos, message));
             }
-            self.path.push(&key.name);
+            self.path.push(Part::Key(&key.name));
             self.insert_key(into, key, list_pos, rest, content)?;
             self.path.pop();
         }

@@ -1,0 +1,1 @@
+obj[] a { u8 x in 0..1; } obj[] a { u8 x in 0..2; }

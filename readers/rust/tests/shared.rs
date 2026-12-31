@@ -51,6 +51,11 @@ fn read<'a, T: FromValue<'a>>(
     Ok(format!("[{}]", items.join(",")))
 }
 
+fn show_keys(object: &Config) -> String {
+    let keys: Vec<String> = object.keys().map(quote).collect();
+    format!("[{}]", keys.join(","))
+}
+
 fn run(config: &Config, ty: &str, path: &str) -> Result<String, Error> {
     let list = ty.ends_with("[]");
     match ty.trim_end_matches("[]") {
@@ -67,10 +72,12 @@ fn run(config: &Config, ty: &str, path: &str) -> Result<String, Error> {
         "bool" => read(config, path, list, |v: bool| v.to_string()),
         "string" => read(config, path, list, |v: &str| quote(v)),
         "contains" => Ok(config.contains(path).to_string()),
-        "object" => {
-            let keys: Vec<String> = config.object(path)?.keys().map(quote).collect();
+        "length" => Ok(config.length(path)?.to_string()),
+        "object" if list => {
+            let keys: Vec<String> = config.objects(path)?.into_iter().map(show_keys).collect();
             Ok(format!("[{}]", keys.join(",")))
         }
+        "object" => Ok(show_keys(config.object(path)?)),
         _ => panic!("unknown type {ty}"),
     }
 }
@@ -104,6 +111,17 @@ fn rewrite(config: &Config) -> String {
         if let Ok(object) = config.object(&path) {
             out += &format!("{{{}}}", rewrite(object));
             separator = "";
+            continue;
+        }
+        if let Ok(objects) = config.objects(&path)
+            && !objects.is_empty()
+        {
+            let items: Vec<String> = objects
+                .into_iter()
+                .map(|object| format!("{{{}}}", rewrite(object)))
+                .collect();
+            out += &format!("=[{}]", items.join(","));
+            separator = ";";
             continue;
         }
         let number = |v: f64| format!("{v:?}");

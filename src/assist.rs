@@ -73,7 +73,12 @@ pub(crate) struct Definition {
 #[derive(Debug, Clone)]
 enum Segment {
     Key(String),
-    List { keys: Vec<String>, star: bool },
+    List {
+        keys: Vec<String>,
+        star: bool,
+    },
+    /// Any item of a list of objects.
+    Item,
 }
 
 /// What belongs at a position.
@@ -104,6 +109,8 @@ enum Place {
 
 enum Frame {
     Block(Vec<Segment>),
+    /// A list of objects at this path.
+    List(Vec<Segment>),
     Function(Vec<Definition>),
     Unknown,
 }
@@ -191,9 +198,13 @@ pub fn suggest(
                 return out.list;
             }
             let target = root.map_or(Vec::new(), |root| find(root, &field));
+            if target.first().is_some_and(|node| node.item().is_some()) {
+                // Only `[{ ... }]` fits here.
+                return out.list;
+            }
             let scalar = target.first().and_then(|node| match &node.kind {
                 ShapeKind::Value { ty, .. } => Some(ty.scalar),
-                ShapeKind::Object { .. } => None,
+                ShapeKind::Object { .. } | ShapeKind::List { .. } => None,
             });
             if matches!(scalar, None | Some(Scalar::Bool)) {
                 out.keyword("true");
@@ -310,6 +321,9 @@ fn identify<'o>(
     if nodes.is_empty() {
         return None;
     }
+    // Within a list of objects, declarations start from the item.
+    let item = path.iter().rposition(|part| matches!(part, Segment::Item));
+    let path = &path[item.map_or(0, |index| index + 1)..];
     let path: Vec<String> = path.iter().map(Segment::show).collect();
     let path = path.join(".");
     answer(Meaning::Nodes { path, nodes })
@@ -334,15 +348,17 @@ pub fn describe(
                     let dot = if node.is_collection() { "." } else { "" };
                     (format!("obj {path}{dot}{}", node.key_set()), None)
                 }
-                ShapeKind::Value { .. } if !same => {
+                ShapeKind::Value { .. } | ShapeKind::List { .. } if !same => {
                     let note = "The default depends on the key.";
                     (format!("{} {path}", node.type_name()), Some(note))
                 }
-                ShapeKind::Value { default, .. } => {
-                    let note = match default {
-                        Some(_) => None,
-                        None if node.is_optional() => Some("Optional: left out if it is not set."),
-                        None => Some("Required: it has no default."),
+                ShapeKind::Value { .. } | ShapeKind::List { .. } => {
+                    let note = if node.has_default() {
+                        None
+                    } else if node.is_optional() {
+                        Some("Optional: left out if it is not set.")
+                    } else {
+                        Some("Required: it has no default.")
                     };
                     (format!("{} {path}{}", node.type_name(), node.rest()), note)
                 }
@@ -393,7 +409,7 @@ impl Shape {
     fn children(&self) -> &[Shape] {
         match &self.kind {
             ShapeKind::Object { children, .. } => children,
-            ShapeKind::Value { .. } => &[],
+            ShapeKind::List { .. } | ShapeKind::Value { .. } => &[],
         }
     }
 
@@ -424,26 +440,47 @@ impl Shape {
         format!("[{}]", keys.join(", "))
     }
 
+    /// What every item contains, if this is a list of objects.
+    fn item(&self) -> Option<&Shape> {
+        match &self.kind {
+            ShapeKind::List { item, .. } => Some(item),
+            _ => None,
+        }
+    }
+
     fn is_optional(&self) -> bool {
-        matches!(self.kind, ShapeKind::Value { optional: true, .. })
+        matches!(
+            self.kind,
+            ShapeKind::Value { optional: true, .. } | ShapeKind::List { optional: true, .. }
+        )
+    }
+
+    fn has_default(&self) -> bool {
+        match &self.kind {
+            ShapeKind::Object { .. } => false,
+            ShapeKind::List { default, .. } => default.is_some(),
+            ShapeKind::Value { default, .. } => default.is_some(),
+        }
     }
 
     /// A field's type, as in its declaration.
     fn type_name(&self) -> String {
+        let mark = if self.is_optional() { "?" } else { "" };
         match &self.kind {
             ShapeKind::Object { .. } => "obj".to_string(),
-            ShapeKind::Value { ty, optional, .. } => {
-                format!("{ty}{}", if *optional { "?" } else { "" })
-            }
+            ShapeKind::List { .. } => format!("obj[]{mark}"),
+            ShapeKind::Value { ty, .. } => format!("{ty}{mark}"),
         }
     }
 
     /// The part of a field's declaration after its name.
     fn rest(&self) -> String {
-        let ShapeKind::Value { default, range, .. } = &self.kind else {
-            return String::new();
+        let (default, range) = match &self.kind {
+            ShapeKind::Object { .. } => return String::new(),
+            ShapeKind::List { default, .. } => (*default, &None),
+            ShapeKind::Value { default, range, .. } => (default.as_deref(), range),
         };
-        let default = default.as_ref().map(|text| format!(" = {text}"));
+        let default = default.map(|text| format!(" = {text}"));
         let range = range.as_ref().map(|text| format!(" in {text}"));
         default.unwrap_or_default() + &range.unwrap_or_default()
     }
@@ -451,8 +488,8 @@ impl Shape {
     fn detail(&self) -> String {
         match &self.kind {
             ShapeKind::Object { .. } => format!("obj {}", self.key_set()).trim_end().to_string(),
-            ShapeKind::Value { default, .. } => {
-                let required = default.is_none() && !self.is_optional();
+            ShapeKind::Value { .. } | ShapeKind::List { .. } => {
+                let required = !self.has_default() && !self.is_optional();
                 let required = if required { " (required)" } else { "" };
                 format!("{}{}{required}", self.type_name(), self.rest())
             }
@@ -464,6 +501,7 @@ impl Segment {
     fn show(&self) -> String {
         match self {
             Segment::Key(key) => show_key(key),
+            Segment::Item => "*".to_string(),
             Segment::List { keys, star } => {
                 let mut keys: Vec<String> = keys.iter().map(|key| show_key(key)).collect();
                 if *star {
@@ -483,6 +521,7 @@ fn find<'s>(root: &'s Shape, path: &[Segment]) -> Vec<&'s Shape> {
         for node in nodes {
             match segment {
                 Segment::Key(key) => next.extend(node.child(key)),
+                Segment::Item => next.extend(node.item()),
                 Segment::List { star: true, .. } => next.extend(node.children()),
                 Segment::List { keys, .. } => {
                     next.extend(keys.iter().filter_map(|key| node.child(key)));
@@ -529,12 +568,21 @@ fn place(source: &Source, tokens: &[Token]) -> Option<Place> {
     for (index, token) in tokens.iter().enumerate() {
         let statement = &tokens[start..index];
         match token.tok {
+            Tok::RBracket if matches!(frames.last(), Some(Frame::List(_))) => {
+                // The end of a list of objects. What follows ends its statement.
+                frames.pop();
+                start = index;
+                continue;
+            }
             Tok::Semi => {
                 if let Some(Frame::Function(names)) = frames.last_mut() {
                     names.extend(definition(source, statement));
                 }
             }
             Tok::LBrace => {
+                if let Some(path) = objects_start(frames.last()?, statement) {
+                    frames.push(Frame::List(path));
+                }
                 let frame = open(source, frames.last()?, statement);
                 frames.push(frame);
             }
@@ -557,7 +605,7 @@ fn place(source: &Source, tokens: &[Token]) -> Option<Place> {
             };
             return value_place(value, Vec::new(), names);
         }
-        Frame::Unknown => return None,
+        Frame::List(_) | Frame::Unknown => return None,
     };
     let is_local = statement
         .first()
@@ -592,10 +640,26 @@ fn place(source: &Source, tokens: &[Token]) -> Option<Place> {
     })
 }
 
+/// The path of the list of objects that starts here, if `{` comes after `a.b = [`.
+fn objects_start(outer: &Frame, statement: &[Token]) -> Option<Vec<Segment>> {
+    let (Frame::Block(prefix), [path @ .., eq, bracket]) = (outer, statement) else {
+        return None;
+    };
+    if eq.tok != Tok::Eq || bracket.tok != Tok::LBracket {
+        return None;
+    }
+    match read_path(path)? {
+        (path, PathEnd::Key) => Some([prefix.clone(), path].concat()),
+        _ => None,
+    }
+}
+
 /// What a `{` after a statement opens.
 fn open(source: &Source, outer: &Frame, statement: &[Token]) -> Frame {
-    let Frame::Block(prefix) = outer else {
-        return Frame::Unknown;
+    let prefix = match outer {
+        Frame::Block(prefix) => prefix,
+        Frame::List(path) => return Frame::Block([path.as_slice(), &[Segment::Item]].concat()),
+        Frame::Function(_) | Frame::Unknown => return Frame::Unknown,
     };
     if let Some(parens) = statement.iter().position(|t| t.tok == Tok::LParen) {
         let parameters = statement[parens + 1..].split(|t| t.tok == Tok::Comma);
@@ -619,13 +683,18 @@ fn open(source: &Source, outer: &Frame, statement: &[Token]) -> Frame {
                 .collect(),
         );
     }
+    let is_list = matches!(statement, [first, bracket, ..]
+        if is_word(first, "obj") && bracket.tok == Tok::LBracket);
     let path = without_type(statement);
     let path = match path.split_last() {
         Some((last, path)) if last.tok == Tok::Eq => path,
         _ => path,
     };
     match read_path(path) {
-        Some((path, PathEnd::Key)) => Frame::Block([prefix.clone(), path].concat()),
+        Some((path, PathEnd::Key)) => {
+            let item: &[Segment] = if is_list { &[Segment::Item] } else { &[] };
+            Frame::Block([prefix, path.as_slice(), item].concat())
+        }
         _ => Frame::Unknown,
     }
 }
@@ -723,8 +792,11 @@ fn after_eq(statement: &[Token]) -> Option<&[Token]> {
 /// Removes a type from the start, if there is one.
 fn without_type(tokens: &[Token]) -> &[Token] {
     let rest = match tokens {
-        [first, rest @ ..] if is_word(first, "obj") => return rest,
-        [first, rest @ ..] if TYPES.iter().any(|ty| is_word(first, ty)) => rest,
+        [first, rest @ ..]
+            if is_word(first, "obj") || TYPES.iter().any(|ty| is_word(first, ty)) =>
+        {
+            rest
+        }
         _ => return tokens,
     };
     let rest = match rest {
@@ -850,7 +922,7 @@ impl Suggestions {
     fn shape(&mut self, shape: &Shape) {
         let kind = match shape.kind {
             ShapeKind::Object { .. } => SuggestionKind::Object,
-            ShapeKind::Value { .. } => SuggestionKind::Field,
+            ShapeKind::List { .. } | ShapeKind::Value { .. } => SuggestionKind::Field,
         };
         if !shape.name.is_empty() {
             self.add(

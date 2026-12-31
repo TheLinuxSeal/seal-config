@@ -19,17 +19,40 @@ pub(crate) enum Kind {
     Object(Config),
 }
 
+/// Why a value does not fit a type.
+#[derive(Debug)]
+pub struct Mismatch {
+    /// Which item of a list does not fit, if it is only one of them.
+    pub item: Option<usize>,
+    pub message: String,
+}
+
+impl Mismatch {
+    fn new(message: String) -> Self {
+        Mismatch {
+            item: None,
+            message,
+        }
+    }
+}
+
 impl Value {
-    fn mismatch<T>(&self, expected: &str) -> Result<T, String> {
-        let found = match &self.0 {
+    pub(crate) fn kind(&self) -> &'static str {
+        match &self.0 {
             Kind::Int(_) => "a number",
             Kind::Float(_) => "a float",
             Kind::Bool(_) => "a bool",
             Kind::String(_) => "a string",
             Kind::List(_) => "a list",
             Kind::Object(_) => "an object",
-        };
-        Err(format!("should be {expected}, but is {found}"))
+        }
+    }
+
+    fn mismatch<T>(&self, expected: &str) -> Result<T, Mismatch> {
+        Err(Mismatch::new(match &self.0 {
+            Kind::Object(_) => "is an object, not a value".to_string(),
+            _ => format!("should be {expected}, but is {}", self.kind()),
+        }))
     }
 }
 
@@ -38,7 +61,7 @@ pub trait FromValue<'a>: Sized {
     #[doc(hidden)]
     fn name() -> String;
     #[doc(hidden)]
-    fn from_value(value: &'a Value) -> Result<Self, String>;
+    fn from_value(value: &'a Value) -> Result<Self, Mismatch>;
 }
 
 macro_rules! read_int {
@@ -48,11 +71,14 @@ macro_rules! read_int {
                 stringify!($ty).to_string()
             }
 
-            fn from_value(value: &Value) -> Result<Self, String> {
+            fn from_value(value: &Value) -> Result<Self, Mismatch> {
                 let Kind::Int(int) = value.0 else {
                     return value.mismatch(&Self::name());
                 };
-                $ty::try_from(int).map_err(|_| format!("is {int}, which does not fit in {}", Self::name()))
+                $ty::try_from(int).map_err(|_| {
+                    let name = Self::name();
+                    Mismatch::new(format!("is {int}, which does not fit in {name}"))
+                })
             }
         }
     )*};
@@ -66,7 +92,7 @@ macro_rules! read_float {
                 stringify!($ty).to_string()
             }
 
-            fn from_value(value: &Value) -> Result<Self, String> {
+            fn from_value(value: &Value) -> Result<Self, Mismatch> {
                 let text = match &value.0 {
                     Kind::Int(int) => return Ok(*int as $ty),
                     Kind::Float(text) => text,
@@ -74,7 +100,10 @@ macro_rules! read_float {
                 };
                 match text.parse::<$ty>() {
                     Ok(float) if float.is_finite() => Ok(float),
-                    _ => Err(format!("is {text}, which does not fit in {}", Self::name())),
+                    _ => {
+                        let name = Self::name();
+                        Err(Mismatch::new(format!("is {text}, which does not fit in {name}")))
+                    }
                 }
             }
         }
@@ -87,7 +116,7 @@ impl FromValue<'_> for bool {
         "bool".to_string()
     }
 
-    fn from_value(value: &Value) -> Result<Self, String> {
+    fn from_value(value: &Value) -> Result<Self, Mismatch> {
         match value.0 {
             Kind::Bool(value) => Ok(value),
             _ => value.mismatch("bool"),
@@ -100,7 +129,7 @@ impl<'a> FromValue<'a> for &'a str {
         "string".to_string()
     }
 
-    fn from_value(value: &'a Value) -> Result<Self, String> {
+    fn from_value(value: &'a Value) -> Result<Self, Mismatch> {
         match &value.0 {
             Kind::String(text) => Ok(text),
             _ => value.mismatch("string"),
@@ -113,7 +142,7 @@ impl FromValue<'_> for String {
         "string".to_string()
     }
 
-    fn from_value(value: &Value) -> Result<Self, String> {
+    fn from_value(value: &Value) -> Result<Self, Mismatch> {
         <&str>::from_value(value).map(str::to_string)
     }
 }
@@ -123,12 +152,16 @@ impl<'a, T: FromValue<'a>> FromValue<'a> for Vec<T> {
         format!("{}[]", T::name())
     }
 
-    fn from_value(value: &'a Value) -> Result<Self, String> {
+    fn from_value(value: &'a Value) -> Result<Self, Mismatch> {
         let Kind::List(items) = &value.0 else {
             return value.mismatch(&Self::name());
         };
-        let read =
-            |(i, item)| T::from_value(item).map_err(|message| format!("item {} {message}", i + 1));
+        let read = |(i, item)| {
+            T::from_value(item).map_err(|mismatch| Mismatch {
+                item: Some(i),
+                ..mismatch
+            })
+        };
         items.iter().enumerate().map(read).collect()
     }
 }

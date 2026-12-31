@@ -25,17 +25,26 @@ pub fn parse_config(src: &str) -> Result<Vec<ConfigStmt>> {
     Ok(stmts)
 }
 
-/// Writes a path as it would appear in a source file.
-pub(crate) fn show_path(path: &[&str]) -> String {
-    let keys: Vec<String> = path
+/// One step of the path to a field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Part<'a> {
+    /// Empty for any key without rules of its own; see `tree`.
+    Key(&'a str),
+    /// An item of a list of objects, counted from 0. `None` for any item.
+    Item(Option<usize>),
+}
+
+/// Writes a path for messages, in the form that readers use.
+pub(crate) fn show_path(path: &[Part]) -> String {
+    let parts: Vec<String> = path
         .iter()
-        .map(|key| match *key {
-            // Stands for any key without rules of its own; see `tree`.
-            "" => "*".to_string(),
-            key => show_key(key),
+        .map(|part| match part {
+            Part::Key("") | Part::Item(None) => "*".to_string(),
+            Part::Key(key) => show_key(key),
+            Part::Item(Some(index)) => index.to_string(),
         })
         .collect();
-    keys.join(".")
+    parts.join(".")
 }
 
 /// Writes a key, quoted only if necessary.
@@ -170,11 +179,17 @@ impl Parser {
 
     /// Parses `{ ... }` and an optional `;`.
     fn block<T>(&mut self, stmt: impl Fn(&mut Self) -> Result<T>) -> Result<Vec<T>> {
+        let body = self.braces(stmt)?;
+        self.eat(&Tok::Semi);
+        Ok(body)
+    }
+
+    fn braces<T>(&mut self, stmt: impl Fn(&mut Self) -> Result<T>) -> Result<Vec<T>> {
         let open = self.pos();
         if !self.eat(&Tok::LBrace) {
             return self.unexpected("`{`");
         }
-        let body = self.nested(open, |p| {
+        self.nested(open, |p| {
             let mut body = Vec::new();
             while !p.eat(&Tok::RBrace) {
                 if p.at(&Tok::Eof) {
@@ -183,14 +198,21 @@ impl Parser {
                 body.push(stmt(p)?);
             }
             Ok(body)
-        })?;
-        self.eat(&Tok::Semi);
-        Ok(body)
+        })
     }
 
     /// Parses items separated by commas, from the opening bracket at the current
-    /// token to `close`. No trailing comma.
+    /// token to `close`. No trailing comma, except in lists of values.
     fn list<T>(&mut self, close: Tok, item: impl Fn(&mut Self) -> Result<T>) -> Result<Vec<T>> {
+        self.separated(close, false, item)
+    }
+
+    fn separated<T>(
+        &mut self,
+        close: Tok,
+        trailing_comma: bool,
+        item: impl Fn(&mut Self) -> Result<T>,
+    ) -> Result<Vec<T>> {
         let open = self.pos();
         self.advance();
         self.nested(open, |p| {
@@ -205,6 +227,9 @@ impl Parser {
                 }
                 if !p.eat(&Tok::Comma) {
                     return p.unexpected(&format!("`,` or {close}"));
+                }
+                if trailing_comma && p.eat(&close) {
+                    return Ok(items);
                 }
             }
         })
@@ -319,8 +344,13 @@ impl Parser {
                 Definition::Local(local) => TemplateStmtKind::Local(local),
                 Definition::Function(function) => TemplateStmtKind::Function(function),
             }
+        } else if self.at_word("obj") && self.next() == Some(&Tok::LBracket) {
+            self.objects_field()?
         } else if self.at_word("obj") {
             self.advance();
+            if self.at(&Tok::Question) && self.next() == Some(&Tok::LBracket) {
+                return Err(Error::new(self.pos(), "the `?` belongs after the `[]`"));
+            }
             if self.at(&Tok::Question) {
                 let message = "objects always exist; make the fields inside it optional instead";
                 return Err(Error::new(self.pos(), message));
@@ -352,7 +382,7 @@ impl Parser {
                 let body = self.template_block()?;
                 TemplateStmtKind::Block { path, body }
             } else if self.eat(&Tok::Eq) {
-                let value = self.expr()?;
+                let value = self.value()?;
                 self.end()?;
                 TemplateStmtKind::Assign { path, value }
             } else {
@@ -360,6 +390,37 @@ impl Parser {
             }
         };
         Ok(TemplateStmt { kind, pos })
+    }
+
+    /// Parses `obj[] a.b { ... }`.
+    fn objects_field(&mut self) -> Result<TemplateStmtKind> {
+        self.advance();
+        self.advance();
+        if !self.eat(&Tok::RBracket) {
+            return self.unexpected("`]`");
+        }
+        if self.at(&Tok::LBracket) {
+            return Err(Error::new(self.pos(), "lists cannot be nested"));
+        }
+        let optional = self.eat(&Tok::Question);
+        let path = self.path(PathKind::Declaration)?;
+        let separate = "set the default of a list of objects in a statement of its own, after \
+                        the block that describes its items";
+        if self.at(&Tok::Eq) && !self.at_block() {
+            return Err(Error::new(self.pos(), separate));
+        }
+        if !self.at_block() {
+            return self.unexpected("`{` and what each item contains");
+        }
+        let body = self.template_block()?;
+        if self.at(&Tok::Eq) {
+            return Err(Error::new(self.pos(), separate));
+        }
+        Ok(TemplateStmtKind::Objects {
+            optional,
+            path,
+            body,
+        })
     }
 
     fn at_block(&self) -> bool {
@@ -541,6 +602,21 @@ impl Parser {
 
     // Expressions
 
+    /// Parses the value of an assignment: an expression or a list of objects.
+    fn value(&mut self) -> Result<Expr> {
+        if !self.at(&Tok::LBracket) || self.next() != Some(&Tok::LBrace) {
+            return self.expr();
+        }
+        let pos = self.pos();
+        let items = self.separated(Tok::RBracket, true, |p| {
+            let pos = p.pos();
+            let body = p.braces(|p| p.config_stmt(false))?;
+            Ok(ObjectItem { body, pos })
+        })?;
+        let kind = ExprKind::Objects(items);
+        Ok(Expr { kind, pos })
+    }
+
     fn expr(&mut self) -> Result<Expr> {
         let op = |tok: &Tok| match tok {
             Tok::Plus => Some(BinaryOp::Add),
@@ -613,7 +689,7 @@ impl Parser {
                 return Ok(Expr { kind, pos });
             }
             Tok::LBracket => {
-                let kind = ExprKind::List(self.list(Tok::RBracket, Self::expr)?);
+                let kind = ExprKind::List(self.separated(Tok::RBracket, true, Self::expr)?);
                 return Ok(Expr { kind, pos });
             }
             Tok::LParen => {
@@ -664,7 +740,7 @@ impl Parser {
         if !self.eat(&Tok::Eq) {
             return self.unexpected("`=`, `{` or `.`");
         }
-        let value = self.expr()?;
+        let value = self.value()?;
         self.end()?;
         Ok(ConfigStmt::Assign { path, value })
     }

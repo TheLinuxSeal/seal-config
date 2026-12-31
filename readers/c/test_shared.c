@@ -129,6 +129,15 @@ static void add_bool(bool value) {
     add(value ? "true" : "false");
 }
 
+static void add_keys(const sealconf *object) {
+    add("[");
+    for (size_t i = 0; i < sealconf_key_count(object); i++) {
+        add(i ? "," : "");
+        add_quoted(sealconf_key(object, i));
+    }
+    add("]");
+}
+
 /* Reads a type if `type` names it, as a value or a list. */
 #define TRY(name, ctype, show)                                                                     \
     if (strcmp(type, #name) == 0) {                                                                \
@@ -174,12 +183,26 @@ static const char *run(const sealconf *config, const char *type, const char *pat
         const sealconf *object = sealconf_get_object(config, path, &error);
         ok = object != NULL;
         if (ok) {
+            add_keys(object);
+        }
+    } else if (strcmp(type, "object[]") == 0) {
+        const sealconf **objects;
+        size_t count;
+        ok = sealconf_get_object_list(config, path, &objects, &count, &error);
+        if (ok) {
             add("[");
-            for (size_t i = 0; i < sealconf_key_count(object); i++) {
+            for (size_t i = 0; i < count; i++) {
                 add(i ? "," : "");
-                add_quoted(sealconf_key(object, i));
+                add_keys(objects[i]);
             }
             add("]");
+            free(objects);
+        }
+    } else if (strcmp(type, "length") == 0) {
+        size_t length;
+        ok = sealconf_get_length(config, path, &length, &error);
+        if (ok) {
+            add_unsigned(length);
         }
     } else {
         printf("unknown type %s\n", type);

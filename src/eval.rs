@@ -343,6 +343,13 @@ impl<'a, 't> Evaluator<'a, 't> {
         target: Target<'a>,
         scope: Scope<'a, '_>,
     ) -> Eval<Val> {
+        if let ExprKind::Objects(_) = expr.kind {
+            let message = format!(
+                "{}: expected `{ty}`, found a list of objects",
+                self.name(target)
+            );
+            return stop(scope.source, expr.pos, message);
+        }
         // Go through list literals here, so that errors point at the element.
         if let (true, ExprKind::List(items)) = (ty.list, &expr.kind) {
             let ty = ValueType { list: false, ..ty };
@@ -360,14 +367,18 @@ impl<'a, 't> Evaluator<'a, 't> {
             _ => value.convert(ty),
         };
         converted.or_else(|message| {
-            let target = match target {
-                Target::Field(id) => format!("`{}`", self.tree.show(id)),
-                Target::Local(name) => format!("`{name}`"),
-                Target::Argument(function, name) => format!("argument `{name}` of `{function}`"),
-                Target::Result(function) => format!("result of `{function}`"),
-            };
+            let target = self.name(target);
             stop(scope.source, expr.pos, format!("{target}: {message}"))
         })
+    }
+
+    fn name(&self, target: Target) -> String {
+        match target {
+            Target::Field(id) => format!("`{}`", self.tree.show(id)),
+            Target::Local(name) => format!("`{name}`"),
+            Target::Argument(function, name) => format!("argument `{name}` of `{function}`"),
+            Target::Result(function) => format!("result of `{function}`"),
+        }
     }
 
     fn eval(&mut self, expr: &'a Expr, scope: Scope<'a, '_>) -> Eval<Val> {
@@ -399,6 +410,12 @@ impl<'a, 't> Evaluator<'a, 't> {
                 }
                 Ok(Val::List(values))
             }
+            // The parser allows these only where `typed` handles them.
+            ExprKind::Objects(_) => stop(
+                scope.source,
+                expr.pos,
+                "a list of objects cannot be part of an expression",
+            ),
             ExprKind::Neg(inner) => self
                 .eval(inner, scope)?
                 .negate()
@@ -424,7 +441,7 @@ impl<'a, 't> Evaluator<'a, 't> {
         let mut id = field;
         while let Some(parent) = self.tree.nodes[id].parent {
             if self.tree.is_collection(parent) {
-                let name = self.tree.nodes[id].name;
+                let name = self.tree.nodes[id].name();
                 if name.is_empty() {
                     return Ok(Val::unknown(ValueType {
                         scalar: Scalar::String,
@@ -523,6 +540,7 @@ impl<'a, 't> Evaluator<'a, 't> {
                     let message = format!("`{}` is a value, not an object", path());
                     return stop(source, key.pos, message);
                 }
+                NodeKind::List { .. } => return self.list_in_expression(id, key.pos, source),
                 NodeKind::Object { .. } => {}
             }
             let Some(child) = tree.child(id, &key.name) else {
@@ -541,9 +559,18 @@ impl<'a, 't> Evaluator<'a, 't> {
         Ok(id)
     }
 
+    fn list_in_expression<T>(&self, id: usize, pos: Pos, source: Source) -> Eval<T> {
+        let message = format!(
+            "`{}` is a list of objects, so an expression cannot use it",
+            self.tree.show(id)
+        );
+        stop(source, pos, message)
+    }
+
     fn field_value(&mut self, id: usize, pos: Pos, source: Source) -> Eval<Val> {
         let ty = match &self.tree.nodes[id].kind {
             NodeKind::Broken => return Err(Stop::Reported),
+            NodeKind::List { .. } => return self.list_in_expression(id, pos, source),
             NodeKind::Object { .. } => {
                 let message = format!("`{}` is an object, not a value", self.tree.show(id));
                 return stop(source, pos, message);

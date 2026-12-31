@@ -31,7 +31,8 @@
         print(key, profile.get_u8("render_distance"))
 
 Paths separate keys with dots. A key that contains a dot or starts with a quote
-must be quoted, as in ``profiles."v1.0".name``; ``quote_key`` does this.
+must be quoted, as in ``profiles."v1.0".name``; ``quote_key`` does this. A number
+selects an item of a list, counted from 0, as in ``addresses.0.port``.
 """
 
 from __future__ import annotations
@@ -57,6 +58,7 @@ _MAX_INT = 2**64 - 1
 
 _HEADER = re.compile(r"//sealconf ([0-9]+) ([^\n]*)\n")
 _HASH = re.compile(r"[0-9a-f]{64}")
+_INDEX = re.compile(r"0|[1-9][0-9]*")
 _IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _NUMBER_CHARS = re.compile(r"[A-Za-z0-9.+-]*")
 _NUMBER = re.compile(r"-?(?:0|[1-9][0-9]*)(\.[0-9]+)?(e-?[0-9]+)?")
@@ -82,7 +84,8 @@ class Config:
     __slots__ = ("_path", "_values")
 
     def __init__(self) -> None:
-        # The path of this object from the root, for error messages.
+        # The path of this object from the root, for error messages. Keys are quoted
+        # where they need it.
         self._path: Tuple[str, ...] = ()
         self._values: Dict[str, Any] = {}
 
@@ -108,16 +111,27 @@ class Config:
 
     def get_object(self, path: str) -> Config:
         """Finds an object inside this one."""
-        keys = _parse_path(path)
-        value = self._find(keys)
-        if isinstance(value, Config):
-            return value
-        raise self._error(keys, "is a value, not an object")
+        value, shown = self._find(path)
+        return self._as_object(value, shown)
+
+    def get_object_list(self, path: str) -> List[Config]:
+        """Finds every object in a list of objects."""
+        value, shown = self._find(path)
+        if type(value) is not list:
+            raise self._error(shown, f"should be a list of objects, but is {_kind(value)}")
+        return [self._as_object(item, [*shown, str(i)]) for i, item in enumerate(value)]
+
+    def length(self, path: str) -> int:
+        """The number of items in a list of any kind."""
+        value, shown = self._find(path)
+        if type(value) is not list:
+            raise self._error(shown, f"should be a list, but is {_kind(value)}")
+        return len(value)
 
     def contains(self, path: str) -> bool:
         """Whether there is a value or an object at a path."""
         try:
-            self._find(_parse_path(path))
+            self._find(path)
         except ConfigError:
             return False
         return True
@@ -206,42 +220,54 @@ class Config:
     # Internals
 
     def _get(self, path: str, read: Callable[[Any], T]) -> T:
-        keys = _parse_path(path)
-        value = self._find(keys)
-        if isinstance(value, Config):
-            raise self._error(keys, "is an object, not a value")
+        value, shown = self._find(path)
         try:
             return read(value)
         except _Mismatch as error:
-            raise self._error(keys, str(error)) from None
+            raise self._error(shown, str(error)) from None
 
     def _get_list(self, path: str, name: str, read: Callable[[Any], T]) -> List[T]:
-        def read_list(value: Any) -> List[T]:
-            if type(value) is not list:
-                raise _mismatch(value, name + "[]")
-            items: List[T] = []
-            for number, item in enumerate(value, 1):
-                try:
-                    items.append(read(item))
-                except _Mismatch as error:
-                    raise _Mismatch(f"item {number} {error}") from None
-            return items
+        value, shown = self._find(path)
+        if type(value) is not list:
+            raise self._error(shown, str(_mismatch(value, name + "[]")))
+        items: List[T] = []
+        for item in value:
+            try:
+                items.append(read(item))
+            except _Mismatch as error:
+                raise self._error([*shown, str(len(items))], str(error)) from None
+        return items
 
-        return self._get(path, read_list)
-
-    def _find(self, keys: List[str]) -> Any:
+    def _find(self, path: str) -> Tuple[Any, List[str]]:
+        """Finds a value. Also returns its path inside this object, for messages."""
         value: Any = self
-        for i, key in enumerate(keys):
-            if not isinstance(value, Config):
-                raise self._error(keys[:i], "is a value, not an object")
-            if key not in value._values:
-                raise self._error(keys[: i + 1], "does not exist")
-            value = value._values[key]
-        return value
+        shown: List[str] = []
+        for key in _parse_path(path):
+            if type(value) is list and _INDEX.fullmatch(key):
+                shown.append(key)
+                # Python refuses to convert very long integers.
+                index = int(key) if len(key) < 20 else len(value)
+                if index >= len(value):
+                    items = "1 item" if len(value) == 1 else f"{len(value)} items"
+                    raise self._error(shown, f"does not exist; the list has {items}")
+                value = value[index]
+                continue
+            values = self._as_object(value, shown)._values
+            shown.append(quote_key(key))
+            if key not in values:
+                raise self._error(shown, "does not exist")
+            value = values[key]
+        return value, shown
 
-    def _error(self, keys: List[str], problem: str) -> ConfigError:
+    def _as_object(self, value: Any, shown: List[str]) -> Config:
+        if isinstance(value, Config):
+            return value
+        kind = "a list" if type(value) is list else "a value"
+        raise self._error(shown, f"is {kind}, not an object")
+
+    def _error(self, shown: List[str], problem: str) -> ConfigError:
         """Describes a problem at a path inside this object."""
-        return ConfigError(f"`{_show_path((*self._path, *keys))}` {problem}")
+        return ConfigError(f"`{'.'.join((*self._path, *shown))}` {problem}")
 
 
 def source_hash(text: str) -> str:
@@ -264,10 +290,6 @@ def _quote(text: str) -> str:
     return f'"{text}"'
 
 
-def _show_path(keys: Tuple[str, ...]) -> str:
-    return ".".join(map(quote_key, keys))
-
-
 # Conversions. These raise _Mismatch, to which the path is added later.
 
 
@@ -275,10 +297,24 @@ class _Mismatch(Exception):
     pass
 
 
+_KINDS = {
+    int: "a number",
+    _FloatText: "a float",
+    bool: "a bool",
+    str: "a string",
+    list: "a list",
+    Config: "an object",
+}
+
+
+def _kind(value: Any) -> str:
+    return _KINDS[type(value)]
+
+
 def _mismatch(value: Any, expected: str) -> _Mismatch:
-    kinds = {int: "a number", _FloatText: "a float", bool: "a bool", str: "a string"}
-    found = kinds.get(type(value), "a list")
-    return _Mismatch(f"should be {expected}, but is {found}")
+    if isinstance(value, Config):
+        return _Mismatch("is an object, not a value")
+    return _Mismatch(f"should be {expected}, but is {_kind(value)}")
 
 
 def _int_reader(name: str, low: int, high: int) -> Callable[[Any], int]:
@@ -459,23 +495,27 @@ class _Parser:
 
             start = self.index
             key = self.key(need_key or not path)
-            key_path = (*path, key)
-            if len(key_path) > _MAX_NESTING:
-                raise self.error(start, f"nested more than {_MAX_NESTING} levels deep")
+            key_path = self.enter(path, quote_key(key), start)
             if key in result._values:
-                raise self.error(start, f"`{_show_path(key_path)}` appears twice")
+                raise self.error(start, f"`{'.'.join(key_path)}` appears twice")
             value: Any
             if self.eat("{"):
                 need_key = False
                 value = self.object(key_path)
             elif self.eat("="):
-                value = self.value()
+                value = self.value(key_path)
                 need_key = self.eat(";")
                 if not need_key and self.peek() != end:
                     raise self.unexpected("`;` or `}`" if path else "`;`")
             else:
                 raise self.unexpected("`=` or `{`")
             result._values[key] = value
+
+    def enter(self, path: Tuple[str, ...], shown: str, start: int) -> Tuple[str, ...]:
+        """Extends a path with a part that starts at ``start``."""
+        if len(path) == _MAX_NESTING:
+            raise self.error(start, f"nested more than {_MAX_NESTING} levels deep")
+        return (*path, shown)
 
     def key(self, only_key: bool) -> str:
         start = self.index
@@ -490,16 +530,24 @@ class _Parser:
         self.index = match.end()
         return match.group()
 
-    def value(self) -> Any:
+    def value(self, path: Tuple[str, ...]) -> Any:
         if not self.eat("["):
             return self.single_value()
         items: List[Any] = []
         if self.eat("]"):
             return items
+        # A list holds either objects or plain values.
+        objects = self.peek() == "{"
         while True:
-            if self.peek() == "[":
+            if objects:
+                start = self.index
+                if not self.eat("{"):
+                    raise self.unexpected("`{`")
+                items.append(self.object(self.enter(path, str(len(items)), start)))
+            elif self.peek() == "[":
                 raise self.error(self.index, "lists cannot be nested")
-            items.append(self.single_value())
+            else:
+                items.append(self.single_value())
             if self.eat("]"):
                 return items
             if not self.eat(","):

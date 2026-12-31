@@ -13,6 +13,8 @@ pub enum Step<'a> {
     List(&'a KeyList),
     /// `[*]`, or the key set declaration itself.
     All,
+    /// Every item of a list of objects.
+    Item,
 }
 
 #[derive(Debug)]
@@ -28,6 +30,8 @@ pub enum RuleKind<'a> {
     KeySet(&'a KeyList),
     /// There is an object at `path`.
     Object { declares: bool },
+    /// There is a list of objects at `path`.
+    Objects { optional: bool },
     /// There is a value at `path`. `ty` is `None` for a plain assignment.
     Value {
         ty: Option<ValueType>,
@@ -41,7 +45,7 @@ impl Rule<'_> {
     /// Whether this rule declares its path, rather than referring to it.
     pub fn declares(&self) -> bool {
         match &self.kind {
-            RuleKind::KeySet(_) => true,
+            RuleKind::KeySet(_) | RuleKind::Objects { .. } => true,
             RuleKind::Object { declares } => *declares,
             RuleKind::Value { ty, .. } => ty.is_some(),
         }
@@ -142,6 +146,24 @@ impl<'a> Collector<'a> {
                 }
                 TemplateStmtKind::Object { path, body } => {
                     let path = self.declare(prefix, path)?;
+                    self.object(path, pos, true, body)?;
+                }
+                TemplateStmtKind::Objects {
+                    optional,
+                    path,
+                    body,
+                } => {
+                    let position = path.pos;
+                    let mut path = self.declare(prefix, path)?;
+                    let optional = *optional;
+                    let kind = RuleKind::Objects { optional };
+                    self.rules.push(Rule {
+                        path: path.clone(),
+                        pos,
+                        kind,
+                    });
+                    path.push(Step::Item);
+                    check_depth(path.len(), position)?;
                     self.object(path, pos, true, body)?;
                 }
                 TemplateStmtKind::Assign { path, value } => {

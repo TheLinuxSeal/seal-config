@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 use crate::value::{Kind, Value};
-use crate::{Config, Error, FORMAT_VERSION, show_path};
+use crate::{Config, Error, FORMAT_VERSION, quote_key};
 
 /// The compiler never nests objects deeper than this.
 const MAX_NESTING: usize = 128;
@@ -66,10 +66,17 @@ pub fn parse_path(path: &str) -> Option<Vec<String>> {
     }
 }
 
+/// Whether part of a path can select an item of a list.
+pub fn is_index(text: &str) -> bool {
+    let digits = !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+    digits && (text == "0" || !text.starts_with('0'))
+}
+
 struct Parser<'a> {
     rest: &'a str,
     line: usize,
     column: usize,
+    /// The path to the current place, for messages.
     path: Vec<String>,
 }
 
@@ -146,13 +153,9 @@ impl<'a> Parser<'a> {
 
             let start = self.position();
             let key = self.key(root || need_key)?;
-            self.path.push(key.clone());
-            if self.path.len() > MAX_NESTING {
-                let message = format!("nested more than {MAX_NESTING} levels deep");
-                return self.error(start, &message);
-            }
+            self.enter(quote_key(&key), start)?;
             if object.values.contains_key(&key) {
-                let message = format!("`{}` appears twice", show_path(self.path.iter()));
+                let message = format!("`{}` appears twice", self.path.join("."));
                 return self.error(start, &message);
             }
             let value = if self.eat('{') {
@@ -173,6 +176,16 @@ impl<'a> Parser<'a> {
             object.keys.push(key.clone());
             object.values.insert(key, value);
         }
+    }
+
+    /// Goes one level deeper, to a part of the path that starts at `start`.
+    fn enter(&mut self, shown: String, start: (usize, usize)) -> Result<(), Error> {
+        self.path.push(shown);
+        if self.path.len() > MAX_NESTING {
+            let message = format!("nested more than {MAX_NESTING} levels deep");
+            return self.error(start, &message);
+        }
+        Ok(())
     }
 
     fn key(&mut self, only_key: bool) -> Result<String, Error> {
@@ -201,11 +214,22 @@ impl<'a> Parser<'a> {
         if self.eat(']') {
             return Ok(Value(Kind::List(items)));
         }
+        // A list holds either objects or plain values.
+        let objects = self.peek() == Some('{');
         loop {
-            if self.peek() == Some('[') {
+            if objects {
+                let start = self.position();
+                if !self.eat('{') {
+                    return self.unexpected("`{`");
+                }
+                self.enter(items.len().to_string(), start)?;
+                items.push(Value(Kind::Object(self.object()?)));
+                self.path.pop();
+            } else if self.peek() == Some('[') {
                 return self.error(self.position(), "lists cannot be nested");
+            } else {
+                items.push(self.single_value()?);
             }
-            items.push(self.single_value()?);
             if self.eat(']') {
                 return Ok(Value(Kind::List(items)));
             }

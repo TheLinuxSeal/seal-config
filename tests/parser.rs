@@ -96,6 +96,13 @@ fn show_expr(expr: &Expr) -> String {
             let keys: Vec<&str> = keys.iter().map(|key| key.name.as_str()).collect();
             keys.join(".")
         }
+        ExprKind::Objects(items) => {
+            let items: Vec<String> = items
+                .iter()
+                .map(|item| format!("{{{}}}", show_config(&item.body)))
+                .collect();
+            format!("[{}]", items.join(","))
+        }
         ExprKind::List(items) => {
             let items: Vec<String> = items.iter().map(show_expr).collect();
             format!("[{}]", items.join(","))
@@ -148,6 +155,8 @@ fn compact_and_spaced_forms_are_equal() {
     let spaced = "a = 1;\nb = {\n  c = { d = 2; };\n  e = 3; // note\n}\nf = 4;\n";
     let compact = "a=1;b{c{d=2}e=3}f=4";
     assert_eq!(config(spaced), config(compact));
+    let spaced = "a = [\n  { b = 1; },\n  { c = [ 2, 3, ] },\n  {},\n];\nd = 4;\n";
+    assert_eq!(config(spaced), config("a=[{b=1},{c=[2,3]},{}];d=4"));
 }
 
 #[test]

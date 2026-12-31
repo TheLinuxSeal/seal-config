@@ -57,11 +57,19 @@ def show(type_name, value):
     return str(value)
 
 
+def show_keys(config):
+    return "[" + ",".join(map(quote, config.keys())) + "]"
+
+
 def run(config, type_name, path):
     if type_name == "contains":
         return str(config.contains(path)).lower()
+    if type_name == "length":
+        return str(config.length(path))
     if type_name == "object":
-        return "[" + ",".join(map(quote, config.get_object(path).keys())) + "]"
+        return show_keys(config.get_object(path))
+    if type_name == "object[]":
+        return "[" + ",".join(map(show_keys, config.get_object_list(path))) + "]"
     if type_name.endswith("[]"):
         item = type_name[:-2]
         values = getattr(config, f"get_{item}_list")(path)

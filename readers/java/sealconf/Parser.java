@@ -24,6 +24,7 @@ final class Parser {
     private int index = 0;
     private int line = 1;
     private int column = 1;
+    /** The path to the current place, for messages. */
     private final List<String> path = new ArrayList<>();
 
     Parser(String text) {
@@ -150,12 +151,9 @@ final class Parser {
         return out.append('"').toString();
     }
 
-    static String showPath(List<String> keys) {
-        List<String> shown = new ArrayList<>();
-        for (String key : keys) {
-            shown.add(Config.quoteKey(key));
-        }
-        return String.join(".", shown);
+    /** Whether part of a path can select an item of a list. */
+    static boolean isIndex(String text) {
+        return isDigits(text) && (text.equals("0") || text.charAt(0) != '0');
     }
 
     // Reading. Columns count whole characters, so this uses code points.
@@ -214,13 +212,9 @@ final class Parser {
             int startLine = line;
             int startColumn = column;
             String key = key(root || needKey);
-            path.add(key);
-            if (path.size() > MAX_NESTING) {
-                String message = "nested more than " + MAX_NESTING + " levels deep";
-                throw error(startLine, startColumn, message);
-            }
+            enter(Config.quoteKey(key), startLine, startColumn);
             if (object.values.containsKey(key)) {
-                String message = "`" + showPath(path) + "` appears twice";
+                String message = "`" + String.join(".", path) + "` appears twice";
                 throw error(startLine, startColumn, message);
             }
             Object value;
@@ -238,6 +232,15 @@ final class Parser {
             }
             path.remove(path.size() - 1);
             object.values.put(key, value);
+        }
+    }
+
+    /** Goes one level deeper, to a part of the path that starts at a position. */
+    private void enter(String shown, int startLine, int startColumn) {
+        path.add(shown);
+        if (path.size() > MAX_NESTING) {
+            String message = "nested more than " + MAX_NESTING + " levels deep";
+            throw error(startLine, startColumn, message);
         }
     }
 
@@ -269,11 +272,23 @@ final class Parser {
         if (eat(']')) {
             return items;
         }
+        // A list holds either objects or plain values.
+        boolean objects = peek() == '{';
         while (true) {
-            if (peek() == '[') {
+            if (objects) {
+                int startLine = line;
+                int startColumn = column;
+                if (!eat('{')) {
+                    throw unexpected("`{`");
+                }
+                enter(String.valueOf(items.size()), startLine, startColumn);
+                items.add(object());
+                path.remove(path.size() - 1);
+            } else if (peek() == '[') {
                 throw error(line, column, "lists cannot be nested");
+            } else {
+                items.add(singleValue());
             }
-            items.add(singleValue());
             if (eat(']')) {
                 return items;
             }

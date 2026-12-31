@@ -54,9 +54,9 @@ i64	low	-9223372036854775808
 i64	tenth	error: `tenth` should be i64, but is a float
 i64[]	bytes	[1,2]
 i64[]	none	[]
-u8[]	ints	error: `ints` item 3 is 256, which does not fit in u8
+u8[]	ints	error: `ints.2` is 256, which does not fit in u8
 u16[]	ints	[0,255,256]
-i8[]	ints	error: `ints` item 2 is 255, which does not fit in i8
+i8[]	ints	error: `ints.1` is 255, which does not fit in i8
 f64	zero	0000000000000000
 f32	zero	00000000
 f64	tenth	3fb999999999999a
@@ -91,7 +91,7 @@ u8	yes	error: `yes` should be u8, but is a bool
 f32	text	error: `text` should be f32, but is a string
 u8	ints	error: `ints` should be u8, but is a list
 u8[]	zero	error: `zero` should be u8[], but is a number
-u8[]	mixed	error: `mixed` item 2 should be u8, but is a string
+u8[]	mixed	error: `mixed.1` should be u8, but is a string
 u8	obj.b	1
 u8	obj.a.x	2
 u8	obj.in	3

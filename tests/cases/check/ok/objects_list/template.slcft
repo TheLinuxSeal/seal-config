@@ -1,0 +1,21 @@
+u8 base = 4;
+obj[] addresses {
+    string address;
+    u8 prefix_length = base * 6 in 0..32;
+    string? label;
+}
+obj[]? unset { u8 x; }
+obj[] empty { u8 x; }
+empty = [];
+obj[] nested {
+    string name = "item";
+    obj[] inner { u8 x = 1; string title = name + "!"; }
+    inner = [{}, { x = 2; title = "two"; }];
+    obj levels.[low, *] { u8 value = 0; string key = $key; }
+    obj deep.er { bool on = false; }
+    u8[]? numbers;
+}
+obj[] routes.[main, *] { u16 port; }
+routes.[*] = [];
+routes.main = [{ port = 80; }];
+string after = "end";

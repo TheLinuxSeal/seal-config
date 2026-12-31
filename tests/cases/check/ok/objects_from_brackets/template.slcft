@@ -1,0 +1,1 @@
+obj p.[a, b] { obj[] list { u8 x; } }

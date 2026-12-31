@@ -207,7 +207,7 @@ struct Value {
             Value *items;
             size_t count;
         } list;
-        sealconf *object;
+        const sealconf *object;
     } as;
 };
 
@@ -223,6 +223,9 @@ struct sealconf {
     /* Where this object is, for error messages. */
     const sealconf *parent;
     String name;
+    /* For an item of a list. `name` is then the name of the list. */
+    bool is_item;
+    size_t item;
 
     Entry *entries;
     size_t count;
@@ -306,6 +309,10 @@ static bool put_object_path(Writer *w, const sealconf *object) {
         put(w, ".", 1);
     }
     put_key(w, object->name);
+    if (object->is_item) {
+        put(w, ".", 1);
+        put_number(w, false, object->item);
+    }
     return true;
 }
 
@@ -585,7 +592,36 @@ static bool parse_single_value(Parser *p, Value *out) {
     return unexpected(p, "a value");
 }
 
-static bool parse_value(Parser *p, Value *out) {
+static bool parse_object(Parser *p, sealconf *object, int depth);
+
+/* Parses the object after a `{`. `depth` is the number of keys and items before it. */
+static bool parse_child(Parser *p, sealconf child, int depth, Value *out) {
+    sealconf *object = arena_alloc(p->arena, 1, sizeof(sealconf));
+    if (!object) {
+        return out_of_memory(p->error);
+    }
+    *object = child;
+    out->kind = KIND_OBJECT;
+    out->as.object = object;
+    return parse_object(p, object, depth);
+}
+
+/* Parses an item of a list of objects. */
+static bool parse_item(Parser *p, const sealconf *parent, String key, size_t index, int depth,
+                       Value *out) {
+    size_t start = p->index;
+    if (!eat(p, '{')) {
+        return unexpected(p, "`{`");
+    }
+    if (depth > MAX_NESTING) {
+        return fail_at(p, start, "nested more than 128 levels deep");
+    }
+    sealconf child = {.parent = parent, .name = key, .is_item = true, .item = index};
+    return parse_child(p, child, depth, out);
+}
+
+/* Parses the value of a key that is inside `parent`, `depth` levels deep. */
+static bool parse_value(Parser *p, const sealconf *parent, String key, int depth, Value *out) {
     if (!eat(p, '[')) {
         return parse_single_value(p, out);
     }
@@ -593,12 +629,15 @@ static bool parse_value(Parser *p, Value *out) {
     size_t count = 0;
     size_t capacity = 0;
     if (!eat(p, ']')) {
+        /* A list holds either objects or plain values. */
+        bool objects = peek(p) == '{';
         do {
-            if (peek(p) == '[') {
+            if (!objects && peek(p) == '[') {
                 return fail_at(p, p->index, "lists cannot be nested");
             }
             Value item;
-            if (!parse_single_value(p, &item)) {
+            if (objects ? !parse_item(p, parent, key, count, depth + 2, &item)
+                        : !parse_single_value(p, &item)) {
                 return false;
             }
             if (count == capacity) {
@@ -643,7 +682,7 @@ static bool parse_key(Parser *p, bool only_key, String *out) {
 
 /*
  * Parses fields up to the end of the object, or of the file for the root. `depth`
- * is the number of keys that lead to the object.
+ * is the number of keys and items that lead to the object.
  */
 static bool parse_object(Parser *p, sealconf *object, int depth) {
     bool root = depth == 0;
@@ -676,20 +715,12 @@ static bool parse_object(Parser *p, sealconf *object, int depth) {
         Value value;
         if (eat(p, '{')) {
             need_key = false;
-            sealconf *child = arena_alloc(p->arena, 1, sizeof(sealconf));
-            if (!child) {
-                return out_of_memory(p->error);
-            }
-            memset(child, 0, sizeof(*child));
-            child->parent = object;
-            child->name = key;
-            if (!parse_object(p, child, depth + 1)) {
+            sealconf child = {.parent = object, .name = key};
+            if (!parse_child(p, child, depth + 1, &value)) {
                 return false;
             }
-            value.kind = KIND_OBJECT;
-            value.as.object = child;
         } else if (eat(p, '=')) {
-            if (!parse_value(p, &value)) {
+            if (!parse_value(p, object, key, depth, &value)) {
                 return false;
             }
             need_key = eat(p, ';');
@@ -913,24 +944,77 @@ static Step next_key(PathReader *r, String *key) {
     return r->path[r->index++] == '.' ? STEP_KEY : STEP_INVALID;
 }
 
-/* Starts a message about the first `count` keys of a path inside an object. */
-static Writer path_error(const sealconf *object, PathReader r, size_t count,
+/* Whether part of a path can select an item of a list. */
+static bool is_index(String text) {
+    size_t i = 0;
+    return skip_digits(text.data, text.length, &i) && i == text.length
+           && (text.data[0] != '0' || text.length == 1);
+}
+
+/* Finds what a part of a path refers to inside a value, or NULL. */
+static const Value *find_part(const Value *in, String part) {
+    if (in->kind == KIND_OBJECT) {
+        return find_key(in->as.object, part);
+    }
+    if (in->kind != KIND_LIST || !is_index(part)) {
+        return NULL;
+    }
+    size_t count = in->as.list.count;
+    size_t index = 0;
+    for (size_t i = 0; i < part.length; i++) {
+        size_t digit = (size_t)(part.data[i] - '0');
+        if (index > (SIZE_MAX - digit) / 10) {
+            return NULL;
+        }
+        index = index * 10 + digit;
+    }
+    return index < count ? &in->as.list.items[index] : NULL;
+}
+
+static Value value_of(const sealconf *object) {
+    Value value;
+    value.kind = KIND_OBJECT;
+    value.as.object = object;
+    return value;
+}
+
+/*
+ * Starts a message about the first `count` parts of a path inside an object, and
+ * about an item of the list there unless `item` is NULL. Every part before the last
+ * must exist.
+ */
+static Writer path_error(const sealconf *object, PathReader r, size_t count, const size_t *item,
                          sealconf_error *error) {
     Writer w = write_to(error);
     put_text(&w, "`");
     bool dot = put_object_path(&w, object);
+    Value root = value_of(object);
+    const Value *in = &root;
     r.index = 0;
     for (size_t i = 0; i < count; i++) {
-        String key;
-        next_key(&r, &key);
+        String part;
+        next_key(&r, &part);
         if (dot) {
             put_text(&w, ".");
         }
-        put_key(&w, key);
+        if (in && in->kind == KIND_LIST) {
+            put(&w, part.data, part.length);
+        } else {
+            put_key(&w, part);
+        }
+        in = in ? find_part(in, part) : NULL;
         dot = true;
+    }
+    if (item) {
+        put_text(&w, ".");
+        put_number(&w, false, *item);
     }
     put_text(&w, "` ");
     return w;
+}
+
+static const char *not_an_object(const Value *value) {
+    return value->kind == KIND_LIST ? "is a list, not an object" : "is a value, not an object";
 }
 
 /* Finds a value, using a buffer at least as long as the path. */
@@ -953,24 +1037,31 @@ static const Value *find_with_buffer(const sealconf *config, PathReader *r, size
     }
 
     r->index = 0;
-    const sealconf *object = config;
+    Value root = value_of(config);
+    const Value *in = &root;
     for (size_t i = 1;; i++) {
         next_key(r, &key);
-        const Value *found = find_key(object, key);
+        bool in_list = in->kind == KIND_LIST && is_index(key);
+        if (in->kind != KIND_OBJECT && !in_list) {
+            Writer w = path_error(config, *r, i - 1, NULL, error);
+            put_text(&w, not_an_object(in));
+            return NULL;
+        }
+        const Value *found = find_part(in, key);
         if (!found) {
-            Writer w = path_error(config, *r, i, error);
+            Writer w = path_error(config, *r, i, NULL, error);
             put_text(&w, "does not exist");
+            if (in_list) {
+                put_text(&w, "; the list has ");
+                put_number(&w, false, in->as.list.count);
+                put_text(&w, in->as.list.count == 1 ? " item" : " items");
+            }
             return NULL;
         }
         if (i == *count) {
             return found;
         }
-        if (found->kind != KIND_OBJECT) {
-            Writer w = path_error(config, *r, i, error);
-            put_text(&w, "is a value, not an object");
-            return NULL;
-        }
-        object = found->as.object;
+        in = found;
     }
 }
 
@@ -1085,17 +1176,25 @@ static void store(const Value *value, Type type, void *out, size_t index) {
     }
 }
 
-/* Explains why a value does not fit a type, or a list of that type. */
-static void put_misfit(Writer *w, const Value *value, Type type, bool list) {
+static const char *kind_name(const Value *value) {
     static const char *const kinds[] = {
         [KIND_INT] = "a number",    [KIND_FLOAT] = "a float", [KIND_BOOL] = "a bool",
         [KIND_STRING] = "a string", [KIND_LIST] = "a list",   [KIND_OBJECT] = "an object",
     };
+    return kinds[value->kind];
+}
+
+/* Explains why a value does not fit a type, or a list of that type. */
+static void put_misfit(Writer *w, const Value *value, Type type, bool list) {
+    if (value->kind == KIND_OBJECT) {
+        put_text(w, "is an object, not a value");
+        return;
+    }
     if (list || !matches(value, type)) {
         put_text(w, "should be ");
         put_text(w, types[type].name);
         put_text(w, list ? "[], but is " : ", but is ");
-        put_text(w, kinds[value->kind]);
+        put_text(w, kind_name(value));
         return;
     }
     put_text(w, "is ");
@@ -1110,56 +1209,33 @@ static void put_misfit(Writer *w, const Value *value, Type type, bool list) {
 
 /* What a lookup is for. */
 typedef struct Request {
-    enum { WANT_VALUE, WANT_LIST, WANT_OBJECT, WANT_ANYTHING } want;
+    enum { WANT_VALUE, WANT_LIST, WANT_OBJECT, WANT_OBJECT_LIST, WANT_LENGTH, WANT_ANYTHING } want;
     Type type;
     /* An array for one value, or for the pointer to a new list. */
     void *out;
     size_t *count;
     const sealconf **object;
+    const sealconf ***objects;
 } Request;
 
-static bool answer(const sealconf *config, const PathReader *r, size_t keys, const Value *found,
-                   const Request *request, sealconf_error *error) {
-    if (request->want == WANT_ANYTHING) {
-        return true;
-    }
-    if (request->want == WANT_OBJECT) {
-        if (found->kind == KIND_OBJECT) {
-            *request->object = found->as.object;
-            return true;
-        }
-        Writer w = path_error(config, *r, keys, error);
-        put_text(&w, "is a value, not an object");
-        return false;
-    }
-    if (found->kind == KIND_OBJECT) {
-        Writer w = path_error(config, *r, keys, error);
-        put_text(&w, "is an object, not a value");
-        return false;
-    }
-    if (request->want == WANT_VALUE) {
-        if (fits(found, request->type)) {
-            store(found, request->type, request->out, 0);
-            return true;
-        }
-        Writer w = path_error(config, *r, keys, error);
-        put_misfit(&w, found, request->type, false);
-        return false;
-    }
+/* Where a found value is, for messages. */
+typedef struct Place {
+    const sealconf *config;
+    const PathReader *path;
+    size_t keys;
+    sealconf_error *error;
+} Place;
 
-    if (found->kind != KIND_LIST) {
-        Writer w = path_error(config, *r, keys, error);
-        put_misfit(&w, found, request->type, true);
-        return false;
-    }
+static Writer error_here(const Place *place, const size_t *item) {
+    return path_error(place->config, *place->path, place->keys, item, place->error);
+}
+
+static bool answer_list(const Place *place, const Value *found, const Request *request) {
     const Value *items = found->as.list.items;
     size_t count = found->as.list.count;
     for (size_t i = 0; i < count; i++) {
         if (!fits(&items[i], request->type)) {
-            Writer w = path_error(config, *r, keys, error);
-            put_text(&w, "item ");
-            put_number(&w, false, (uint64_t)i + 1);
-            put_text(&w, " ");
+            Writer w = error_here(place, &i);
             put_misfit(&w, &items[i], request->type, false);
             return false;
         }
@@ -1169,7 +1245,7 @@ static bool answer(const sealconf *config, const PathReader *r, size_t keys, con
         /* Cannot overflow: the items in the config take more space than this. */
         list = malloc(count * types[request->type].size);
         if (!list) {
-            return out_of_memory(error);
+            return out_of_memory(place->error);
         }
         for (size_t i = 0; i < count; i++) {
             store(&items[i], request->type, list, i);
@@ -1178,6 +1254,84 @@ static bool answer(const sealconf *config, const PathReader *r, size_t keys, con
     memcpy(request->out, &list, sizeof(list));
     *request->count = count;
     return true;
+}
+
+static bool answer_object_list(const Place *place, const Value *found, const Request *request) {
+    const Value *items = found->as.list.items;
+    size_t count = found->as.list.count;
+    for (size_t i = 0; i < count; i++) {
+        if (items[i].kind != KIND_OBJECT) {
+            Writer w = error_here(place, &i);
+            put_text(&w, not_an_object(&items[i]));
+            return false;
+        }
+    }
+    const sealconf **list = NULL;
+    if (count > 0) {
+        /* Cannot overflow, as above. */
+        list = malloc(count * sizeof(*list));
+        if (!list) {
+            return out_of_memory(place->error);
+        }
+        for (size_t i = 0; i < count; i++) {
+            list[i] = items[i].as.object;
+        }
+    }
+    *request->objects = list;
+    *request->count = count;
+    return true;
+}
+
+static bool answer(const Place *place, const Value *found, const Request *request) {
+    bool is_list = found->kind == KIND_LIST;
+    switch (request->want) {
+        case WANT_ANYTHING: return true;
+        case WANT_OBJECT:
+            if (found->kind == KIND_OBJECT) {
+                *request->object = found->as.object;
+                return true;
+            }
+            break;
+        case WANT_OBJECT_LIST:
+            if (is_list) {
+                return answer_object_list(place, found, request);
+            }
+            break;
+        case WANT_LENGTH:
+            if (is_list) {
+                *request->count = found->as.list.count;
+                return true;
+            }
+            break;
+        case WANT_VALUE:
+            if (fits(found, request->type)) {
+                store(found, request->type, request->out, 0);
+                return true;
+            }
+            break;
+        case WANT_LIST:
+            if (is_list) {
+                return answer_list(place, found, request);
+            }
+            break;
+    }
+
+    Writer w = error_here(place, NULL);
+    switch (request->want) {
+        case WANT_ANYTHING: break;
+        case WANT_OBJECT: put_text(&w, not_an_object(found)); break;
+        case WANT_OBJECT_LIST:
+            put_text(&w, "should be a list of objects, but is ");
+            put_text(&w, kind_name(found));
+            break;
+        case WANT_LENGTH:
+            put_text(&w, "should be a list, but is ");
+            put_text(&w, kind_name(found));
+            break;
+        case WANT_VALUE: put_misfit(&w, found, request->type, false); break;
+        case WANT_LIST: put_misfit(&w, found, request->type, true); break;
+    }
+    return false;
 }
 
 static bool look_up(const sealconf *config, const char *path, const Request *request,
@@ -1191,7 +1345,8 @@ static bool look_up(const sealconf *config, const char *path, const Request *req
     PathReader r = {path, length, 0, buffer};
     size_t keys;
     const Value *found = find_with_buffer(config, &r, &keys, error);
-    bool ok = found && answer(config, &r, keys, found, request, error);
+    Place place = {config, &r, keys, error};
+    bool ok = found && answer(&place, found, request);
     if (buffer != small) {
         free(buffer);
     }
@@ -1201,13 +1356,25 @@ static bool look_up(const sealconf *config, const char *path, const Request *req
 const sealconf *sealconf_get_object(const sealconf *config, const char *path,
                                     sealconf_error *error) {
     const sealconf *object = NULL;
-    Request request = {WANT_OBJECT, TYPE_U8, NULL, NULL, &object};
+    Request request = {.want = WANT_OBJECT, .object = &object};
     look_up(config, path, &request, error);
     return object;
 }
 
+bool sealconf_get_object_list(const sealconf *config, const char *path, const sealconf ***out,
+                              size_t *count, sealconf_error *error) {
+    Request request = {.want = WANT_OBJECT_LIST, .count = count, .objects = out};
+    return look_up(config, path, &request, error);
+}
+
+bool sealconf_get_length(const sealconf *config, const char *path, size_t *out,
+                         sealconf_error *error) {
+    Request request = {.want = WANT_LENGTH, .count = out};
+    return look_up(config, path, &request, error);
+}
+
 bool sealconf_contains(const sealconf *config, const char *path) {
-    Request request = {WANT_ANYTHING, TYPE_U8, NULL, NULL, NULL};
+    Request request = {.want = WANT_ANYTHING};
     return look_up(config, path, &request, NULL);
 }
 
@@ -1219,15 +1386,15 @@ sealconf_string sealconf_key(const sealconf *config, size_t index) {
     return config->entries[index].key;
 }
 
-#define GETTERS(name, ctype, type)                                                                 \
+#define GETTERS(name, ctype, item_type)                                                            \
     bool sealconf_get_##name(const sealconf *config, const char *path, ctype *out,                 \
                              sealconf_error *error) {                                              \
-        Request request = {WANT_VALUE, type, out, NULL, NULL};                                     \
+        Request request = {.want = WANT_VALUE, .type = item_type, .out = out};                     \
         return look_up(config, path, &request, error);                                             \
     }                                                                                              \
     bool sealconf_get_##name##_list(const sealconf *config, const char *path, ctype **out,         \
                                     size_t *count, sealconf_error *error) {                        \
-        Request request = {WANT_LIST, type, out, count, NULL};                                     \
+        Request request = {.want = WANT_LIST, .type = item_type, .out = out, .count = count};      \
         return look_up(config, path, &request, error);                                             \
     }
 

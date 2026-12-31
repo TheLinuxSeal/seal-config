@@ -13,7 +13,8 @@
 //     }
 //
 // Paths separate keys with dots. A key that contains a dot or starts with a quote
-// must be quoted, as in profiles."v1.0".name; quote_key does this.
+// must be quoted, as in profiles."v1.0".name; quote_key does this. A number selects
+// an item of a list, counted from 0, as in addresses.0.port.
 //
 // Everything here throws sealconfig::Error if it fails, except contains.
 #ifndef SEALCONF_HPP
@@ -218,6 +219,34 @@ class Config {
         }
         // Points at the object, but keeps the whole config alive.
         return Config(std::shared_ptr<const ::sealconf>(object_, found));
+    }
+
+    // Finds every object in a list of objects.
+    std::vector<Config> objects(const std::string &path) const {
+        const ::sealconf **found = nullptr;
+        std::size_t count = 0;
+        sealconf_error error;
+        if (!sealconf_get_object_list(object_.get(), detail::checked_path(path), &found, &count,
+                                      &error)) {
+            throw Error(error.message);
+        }
+        std::unique_ptr<const ::sealconf *, detail::Free> owner(found);
+        std::vector<Config> items;
+        items.reserve(count);
+        for (std::size_t i = 0; i < count; i++) {
+            items.push_back(Config(std::shared_ptr<const ::sealconf>(object_, found[i])));
+        }
+        return items;
+    }
+
+    // The number of items in a list of any kind.
+    std::size_t length(const std::string &path) const {
+        std::size_t count = 0;
+        sealconf_error error;
+        if (!sealconf_get_length(object_.get(), detail::checked_path(path), &count, &error)) {
+            throw Error(error.message);
+        }
+        return count;
     }
 
     // Whether there is a value or an object at a path.

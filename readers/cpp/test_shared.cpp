@@ -117,6 +117,16 @@ static std::map<std::string, Run> all_types() {
     types["object"] = [](const Config &config, const std::string &path) {
         return show(config.object(path).keys());
     };
+    types["object[]"] = [](const Config &config, const std::string &path) {
+        std::string text;
+        for (const Config &object : config.objects(path)) {
+            text += (text.empty() ? "" : ",") + show(object.keys());
+        }
+        return "[" + text + "]";
+    };
+    types["length"] = [](const Config &config, const std::string &path) {
+        return show(config.length(path));
+    };
     return types;
 }
 
@@ -150,6 +160,11 @@ static void test_other() {
     check("kept alive", inner.get<std::string>("long"), std::string(100, 'x'));
     check("nested path", error_of([&] { inner.get<bool>("c"); }),
           "`a.b.c` should be bool, but is a number");
+
+    std::vector<Config> items = Config::parse(header + "l=[{x=1},{x=2}]").objects("l");
+    check("items kept alive", show(items.at(1).get<int>("x")), "2");
+    check("path of an item", error_of([&] { items.at(1).get<bool>("x"); }),
+          "`l.1.x` should be bool, but is a number");
 
     // Moving must not leave a config that crashes when used.
     Config moved = std::move(inner);

@@ -134,6 +134,59 @@ A template can declare a field as optional, as in `string? nickname;`. If nothin
 it, the compiled file does not contain it, and reading it is an error. Check first
 with `contains`, which every reader has (`sealconf_contains` in C).
 
+## Lists
+
+A number in a path selects an item of a list, counted from 0. To go through a list of
+objects, such as `obj[] addresses { string address; }`, get all of its items at once:
+
+```rust
+// Rust
+let first: &str = config.get("addresses.0.address")?;
+for item in config.objects("addresses")? {
+    println!("{}", item.get::<&str>("address")?);
+}
+```
+
+```java
+// Java
+String first = config.getString("addresses.0.address");
+for (Config item : config.getObjectList("addresses")) {
+    System.out.println(item.getString("address"));
+}
+```
+
+```python
+# Python
+first = config.get_string("addresses.0.address")
+for item in config.get_object_list("addresses"):
+    print(item.get_string("address"))
+```
+
+```c
+/* C */
+const sealconf **items;
+size_t count;
+if (sealconf_get_object_list(config, "addresses", &items, &count, &error)) {
+    for (size_t i = 0; i < count; i++) {
+        sealconf_string address;
+        if (sealconf_get_string(items[i], "address", &address, &error)) {
+            printf("%s\n", address.data);
+        }
+    }
+    free(items);
+}
+```
+
+```cpp
+// C++
+auto first = config.get<std::string>("addresses.0.address");
+for (const Config &item : config.objects("addresses")) {
+    std::cout << item.get<std::string>("address") << "\n";
+}
+```
+
+`length` returns the number of items in a list of any kind (`sealconf_get_length` in C).
+
 ## Checking for changes
 
 A compiled file's header holds a hash of the template and config it was made

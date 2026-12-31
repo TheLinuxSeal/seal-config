@@ -305,6 +305,78 @@ fn knows_optional_fields() {
     assert_eq!(names("string[]? video.|", true), "scale size");
 }
 
+#[test]
+fn knows_lists_of_objects() {
+    let template = "
+        u8 base;
+        // Where to listen.
+        obj[] addresses {
+            // An IP address.
+            string address;
+            u8? prefix;
+            obj[]? inner { u8 x; }
+        }
+        addresses = [{ address = \"a\"; }];
+        obj[]? routes.[*] { u16 port; }
+    ";
+    let outline = Outline::new(template).unwrap();
+    let names = |text: &str, is_template| {
+        let (text, pos) = split(text);
+        let found = suggest(&text, pos, is_template, Some(&outline));
+        let names: Vec<String> = found.into_iter().map(|s| s.name).collect();
+        names.join(" ")
+    };
+    let fields = "address prefix inner";
+    for text in [
+        "addresses = [{ |",
+        "addresses = [{ | }];",
+        "addresses = [{ address = \"x\"; }, { |",
+        "addresses = [{ inner = [{ x = 1; }]; |",
+        "addresses = [{ inner = [{ x = 1; }, {}] }, {}, { | }]",
+    ] {
+        assert_eq!(names(text, false), fields, "{text}");
+    }
+    assert_eq!(names("addresses = [{ inner = [{ |", false), "x");
+    assert_eq!(names("routes.a = [{ |", false), "port");
+    assert_eq!(names("routes = { a = [{ |", false), "port");
+    // After a list, the fields around it come next.
+    let outside = "base addresses routes local";
+    assert_eq!(names("addresses = [{ inner = [{}]; }]; |", false), outside);
+    assert_eq!(names("routes { a = [{}] } |", false), outside);
+    // Only `[{ ... }]` fits here, and nothing fits between two items.
+    assert_eq!(names("addresses = |", false), "");
+    assert_eq!(names("addresses = [|", false), "");
+    assert_eq!(names("addresses = [{}, |", false), "");
+    // Values can use the fields around the list.
+    assert!(names("addresses = [{ prefix = |", false).contains("address prefix inner base"));
+    // In the template, the block describes the items.
+    assert!(names("obj[] addresses { |", true).starts_with(fields));
+
+    let hover = |text: &str| {
+        let (text, pos) = split(text);
+        let found = describe(&text, pos, false, Some(&outline)).unwrap();
+        (found.code, found.note.unwrap_or(""), found.comment)
+    };
+    let comment = |text: &str| Some(text.to_string());
+    assert_eq!(
+        hover("addr|esses = [];"),
+        (
+            "obj[] addresses = [...]".into(),
+            "",
+            comment("Where to listen.")
+        )
+    );
+    assert_eq!(
+        hover("addresses = [{}, { addr|ess"),
+        (
+            "string address".into(),
+            "Required: it has no default.",
+            comment("An IP address.")
+        )
+    );
+    assert_eq!(hover("routes.a|").0, "obj[]? routes.a");
+}
+
 /// Editors ask at any point of any file, so nothing may panic.
 #[test]
 fn survives_every_position() {

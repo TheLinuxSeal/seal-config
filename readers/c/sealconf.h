@@ -35,7 +35,8 @@
  *     sealconf_free(config);
  *
  * Paths separate keys with dots. A key that contains a dot or starts with a quote
- * must be quoted, as in profiles."v1.0".name; sealconf_quote_key does this.
+ * must be quoted, as in profiles."v1.0".name; sealconf_quote_key does this. A
+ * number selects an item of a list, counted from 0, as in addresses.0.port.
  *
  * Every `error` parameter may be NULL. A function that fails does not change its
  * output parameters. A loaded config never changes, so threads can share it.
@@ -87,6 +88,18 @@ void sealconf_free(sealconf *config);
 /* Finds an object inside another. It belongs to the config: do not free it. */
 const sealconf *sealconf_get_object(const sealconf *config, const char *path,
                                     sealconf_error *error);
+
+/*
+ * Finds every object in a list of objects. On success, `*out` is a new array that
+ * you must release with free(). It is NULL if the list is empty. The objects belong
+ * to the config: do not free them.
+ */
+bool sealconf_get_object_list(const sealconf *config, const char *path, const sealconf ***out,
+                              size_t *count, sealconf_error *error);
+
+/* The number of items in a list of any kind. */
+bool sealconf_get_length(const sealconf *config, const char *path, size_t *out,
+                         sealconf_error *error);
 
 /* Whether there is a value or an object at a path. */
 bool sealconf_contains(const sealconf *config, const char *path);

@@ -93,6 +93,7 @@ max_mem_mb=2048;profiles{small{name="Profile Small";render_distance=16;graphics_
 | `string` | UTF-8 text |
 | `T[]` | list of any type above, e.g. `u8[]`; lists cannot be nested |
 | `obj` | object containing fields |
+| `obj[]` | list of objects that all follow the same declaration (section 5.9) |
 
 An integer is accepted where a float is expected. No other implicit conversion
 exists. A value that does not fit its type is an error; it never wraps.
@@ -112,7 +113,7 @@ a = { b = { c = 1; } }
 
 Paths inside a block are relative to that block. Braces, brackets and
 parentheses can be nested at most 128 deep in total. Objects can also be nested
-at most 128 deep, counting dotted paths.
+at most 128 deep, counting dotted paths and the items of lists.
 
 ## 5. Templates
 
@@ -220,7 +221,8 @@ default are therefore an error.
 ### 5.7 Expressions
 
 Expressions consist of literals, lists, references, function calls, `$key`,
-parentheses, unary `-`, and:
+parentheses, unary `-`, and the operators below. A list can end with a comma:
+`[1, 2,]`.
 
 | Operator | Operands |
 |---|---|
@@ -289,6 +291,36 @@ string title = label("Main");
 - Recursion is an error, whether direct or indirect.
 - Function names are separate from other names and may be defined once per file.
 
+### 5.9 Lists of objects
+
+`obj[]` declares a list of objects. The block describes every item:
+
+```
+obj[] addresses {
+    string address;
+    u8 prefix_length = 24 in 0..32;
+    string? label;
+}
+```
+
+- An item can contain anything that an object can, including collections and
+  other lists of objects.
+- Like any field, the list must be set unless it is optional (`obj[]? addresses
+  { ... }`) or has a default. A default is a separate statement:
+  `addresses = [];`. An unset optional list is left out of the result, which is
+  not the same as an empty list.
+- The items of a default must follow the block as well. They are written as in a
+  config (section 6.2).
+- `obj[]` can also be the type of a collection's children: `obj[] routes.[*] { ... }`.
+- Several declarations of the same list merge, as for objects.
+- Items have no names. Rules, selectors, references and config paths cannot point
+  into a list, so `addresses.[*].label = "x";` is an error.
+- Within an item, a reference looks in the item first, then in the objects around
+  the list. One item cannot refer to another.
+- A list of objects cannot be used in an expression.
+- `$key` is the key of the innermost collection around the field, as elsewhere. An
+  item has no key or number of its own.
+
 ## 6. Configs
 
 A config contains assignments, blocks, and its own locals and functions. It
@@ -338,6 +370,23 @@ This is pure shorthand for writing the statement once per key, so:
 
 `[*]` is template-only: a config must name every key it changes.
 
+### 6.2 Lists of objects
+
+```
+addresses = [
+    { address = "192.168.1.10"; },
+    { address = "10.0.0.5"; prefix_length = 8; },
+];
+```
+
+- An item is a block, with the same rules as any other block in a config. Fields
+  that it does not set get their defaults. `{}` is an item with only defaults.
+- As with other lists, setting the list replaces all of it. Items are never
+  merged with those of a default.
+- `{ ... }` is allowed only as an item in the value of an `obj[]` field. It is not
+  an expression, so locals, parameters, functions and operators cannot use it.
+- Errors count items from 0: `addresses.1.prefix_length`.
+
 ## 7. Compilation
 
 1. Parse both files.
@@ -354,7 +403,7 @@ A template can also be checked alone. References to fields then have a known typ
 but no known value, since a config may override them.
 
 Because nested key lists multiply, a template or config that expands to more than
-1,000,000 fields and objects is an error.
+1,000,000 fields and objects is an error. Items of lists of objects count as well.
 
 Any error means no output is written. The compiler reports every mistake it finds
 in the config, but may stop at the first one in the template. Errors should give the file, line, column
@@ -394,6 +443,9 @@ identical output:
 - Expressions are evaluated, and locals and functions are left out.
 - There is no whitespace outside strings, no comment, and no trailing newline.
 - Objects are written `key{...}`, without `=`.
+- A list of objects is written `key=[{...},{...}]`. Its items keep the order in which
+  they were written. A list contains either objects or plain values, never both, and
+  has no comma after the last item. `[]` is an empty list of either kind.
 - `;` appears only between a non-object value and the next field.
 - Fields follow the order in which they first appear in the template. Collection
   keys appear in declared order, followed by added keys sorted by UTF-8 bytes.
@@ -426,6 +478,12 @@ can give a different number.
 
 Paths separate keys with dots. A key that contains a dot or starts with `"` must
 be quoted, using the same escapes as a string.
+
+In a path, a number selects an item of a list, counted from 0:
+`get_string("addresses.0.address")`. It has no sign and no extra leading zeros.
+Whether a number is an item or a key depends on what it is applied to. Every reader
+can also return the number of items in a list, and open an item as an object. A
+missing item is an error that states the length of the list.
 
 Readers for several languages are in `readers`. They share the test cases in
 `readers/tests`, which define their behaviour and error messages exactly.
@@ -460,8 +518,8 @@ adding a format never affects the language.
 | Format | Rules |
 |---|---|
 | **JSON** | Numbers are written exactly. An integer beyond +/-(2^53 - 1) produces a warning, since many readers lose precision. |
-| **YAML** | Block style with double-quoted strings. Keys that YAML 1.1 reads as another type, such as `no`, `on` and `y`, are quoted. Empty objects are `{}`. |
-| **TOML** | Within each table, plain values are written before subtables, so the order of fields can change. An integer above the `i64` maximum is an error. |
+| **YAML** | Block style with double-quoted strings. Keys that YAML 1.1 reads as another type, such as `no`, `on` and `y`, are quoted. Empty objects are `{}`. A list of objects is a block sequence of mappings. |
+| **TOML** | Within each table, plain values are written before subtables, so the order of fields can change. A list of objects is an array of tables, `[[addresses]]`; an empty one is `addresses = []`. An integer above the `i64` maximum is an error. |
 | **Nix** | One attribute set. `${` is escaped in strings. Negative numbers in lists are parenthesised. The `i64` minimum and `-0.0` have no literal, so they are written as small calculations. An integer above the `i64` maximum, a NUL character, or a float too close to zero for Nix to read is an error. |
 
 Range constraints and exact integer types are not carried into exports.
@@ -480,25 +538,28 @@ t_stmt     = "obj" t_path END
            | "obj" t_path t_block
            | vtype t_path [ "=" expr ] [ "in" range ] END
            | vtype "?" t_path [ "in" range ] END
-           | t_path "=" expr END
+           | "obj" "[" "]" [ "?" ] t_path t_block
+           | t_path "=" ( expr | objects ) END
            | t_path t_block ;
 t_block    = [ "=" ] "{" { t_stmt } "}" [ ";" ] ;
 t_path     = key { "." ( key | brackets ) } ;
 brackets   = "[" item { "," item } "]" ;
 item       = key | "*" ;
+objects    = "[" c_block { "," c_block } [ "," ] "]" ;
 
 expr       = term { ( "+" | "-" ) term } ;
 term       = unary { ( "*" | "/" ) unary } ;
 unary      = [ "-" ] primary ;
 primary    = NUMBER | STRING | "true" | "false" | "$key" | ref | call
-           | "(" expr ")" | "[" [ expr { "," expr } ] "]" ;
+           | "(" expr ")" | "[" [ expr { "," expr } [ "," ] ] "]" ;
 ref        = IDENT { "." key } ;
 call       = IDENT "(" [ expr { "," expr } ] ")" ;
 range      = number ".." number ;
 
 config     = { local | c_stmt } ;
-c_stmt     = c_path "=" expr END
-           | c_path [ "=" ] "{" { c_stmt } "}" [ ";" ] ;
+c_stmt     = c_path "=" ( expr | objects ) END
+           | c_path [ "=" ] c_block [ ";" ] ;
+c_block    = "{" { c_stmt } "}" ;
 c_path     = key { "." ( key | key_list ) } ;
 key_list   = "[" key { "," key } "]" ;
 
@@ -506,6 +567,8 @@ vtype      = SCALAR_TYPE [ "[" "]" ] ;
 number     = [ "-" ] NUMBER ;
 key        = IDENT | STRING ;
 ```
+
+`[]` is parsed as an `expr`, and accepted for a list of any kind.
 
 ## 11. Open questions
 
@@ -517,109 +580,6 @@ key        = IDENT | STRING ;
   other tools its types, required fields and ranges.
 - **Binary format.** The compiled body could become binary without affecting
   templates or configs.
-
-## 12. Proposal: lists of objects
-
-**Not implemented.** Once accepted, this will move into the sections above.
-
-### 12.1 Templates
-
-`obj[]` declares a list of objects. The block describes every item:
-
-```
-obj[] addresses {
-    string address;
-    u8 prefix_length = 24 in 0..32;
-    string? label;
-}
-```
-
-- An item can contain anything that an object can, including collections and
-  other lists of objects.
-- Like any field, the list must be set unless it is optional (`obj[]? addresses
-  { ... }`) or has a default. A default is a separate statement:
-  `addresses = [];`. An unset optional list is left out of the result, which is
-  not the same as an empty list.
-- The items of a default must follow the block as well.
-- `obj[]` can also be the type of a collection's children: `obj[] routes.[*] { ... }`.
-- Several declarations of the same list merge, as for objects.
-
-### 12.2 Configs
-
-```
-addresses = [
-    { address = "192.168.1.10"; },
-    { address = "10.0.0.5"; prefix_length = 8; },
-];
-```
-
-- An item is a block, with the same rules as any other block in a config. Fields
-  that it does not set get their defaults. `{}` is an item with only defaults.
-- As with other lists, setting the list replaces all of it. Items are never
-  merged with those of a default.
-- `{ ... }` is allowed only as an item in the value of an `obj[]` field. It is not
-  an expression, so locals, parameters, functions and operators cannot use it.
-- Every list can end with a comma: `[1, 2,]`.
-
-### 12.3 Paths and references
-
-- Items have no names. Rules, selectors, references and config paths cannot point
-  into a list, so `addresses.[*].label = "x";` is an error.
-- Within an item, a reference looks in the item first, then in the objects around
-  the list. One item cannot refer to another.
-- A list of objects cannot be used in an expression.
-- `$key` is the key of the innermost collection around the field, as before. An
-  item has no key or number of its own.
-- Errors and readers count items from 0: `addresses.1.prefix_length`.
-
-### 12.4 Compiled files
-
-```
-addresses=[{address="192.168.1.10";prefix_length=24},{address="10.0.0.5";prefix_length=8}]
-```
-
-- Items keep the order in which they were written. Their fields follow section 8.2.
-- There is no comma after the last item, and no `;` before a `}`.
-- A list contains either objects or plain values, never both. `[]` is a valid
-  empty list of either kind.
-- The format stays at version 1, since no version has been released.
-- Items count towards the limits on nesting and on the number of objects.
-
-### 12.5 Readers
-
-- In a path, a number selects an item: `get_string("addresses.0.address")`. It has
-  no sign and no extra leading zeros. Whether a number is an item or a key depends
-  on what it is applied to, so existing paths keep their meaning.
-- Every reader gets a function for the number of items in any list. A missing
-  item is an error that states the length of the list.
-- An item can be opened as an object, so that code can loop over a list.
-
-### 12.6 Exports
-
-| Format | A list of objects becomes |
-|---|---|
-| **JSON** | an array of objects |
-| **YAML** | a block sequence of mappings |
-| **TOML** | an array of tables, `[[addresses]]`; an empty one is `addresses = []` |
-| **Nix** | a list of attribute sets |
-
-### 12.7 Grammar
-
-```ebnf
-t_stmt     = ... | "obj" "[" "]" [ "?" ] t_path t_block ;
-t_stmt     = ... | t_path "=" objects END ;
-c_stmt     = ... | c_path "=" objects END ;
-objects    = "[" c_block { "," c_block } [ "," ] "]" ;
-c_block    = "{" { c_stmt } "}" ;
-primary    = ... | "[" [ expr { "," expr } [ "," ] ] "]" ;
-```
-
-An empty list is parsed as a plain list, and accepted for both kinds of field.
-
-### 12.8 Alternatives considered
-
-- **Collections instead of lists.** `addresses.home { ... }` already works, and suits
-  data whose items have names. It cannot describe formats that need a list, such as
-  NixOS options, and it does not keep the order of added keys.
-- **Adding items in several places**, as in `addresses += { ... };`. The result would
-  depend on statement order, which has no meaning elsewhere in the language.
+- **Adding to a list.** A list can only be set as a whole. Adding items in several
+  places, as in `addresses += { ... };`, would make the result depend on statement
+  order, which has no meaning elsewhere in the language.

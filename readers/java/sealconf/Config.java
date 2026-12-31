@@ -51,7 +51,8 @@ import java.util.function.Function;
  * }</pre>
  *
  * <p>Paths separate keys with dots. A key that contains a dot or starts with a quote must be
- * quoted, as in {@code profiles."v1.0".name}; {@link #quoteKey} does this.
+ * quoted, as in {@code profiles."v1.0".name}; {@link #quoteKey} does this. A number selects an
+ * item of a list, counted from 0, as in {@code addresses.0.port}.
  *
  * <p>Every method that takes a path throws {@link ConfigException} if nothing is there or if the
  * value does not fit the type. Java has no unsigned types, so those values are returned in the
@@ -61,7 +62,7 @@ public final class Config {
     /** The version of the compiled format that this reader understands. */
     public static final int FORMAT_VERSION = 1;
 
-    /** The path of this object from the root, for error messages. */
+    /** The path of this object from the root, for error messages. Keys are already quoted. */
     private final List<String> path;
 
     /**
@@ -118,18 +119,35 @@ public final class Config {
 
     /** Finds an object inside this one. */
     public Config getObject(String path) {
-        List<String> keys = Parser.parsePath(path);
-        Object value = find(keys);
-        if (value instanceof Config) {
-            return (Config) value;
+        return find(path).object();
+    }
+
+    /** Finds every object in a list of objects. */
+    public List<Config> getObjectList(String path) {
+        Found found = find(path);
+        if (!(found.value instanceof List)) {
+            throw found.error("should be a list of objects, but is " + kind(found.value));
         }
-        throw error(keys, "is a value, not an object");
+        List<Config> objects = new ArrayList<>();
+        for (Object item : (List<?>) found.value) {
+            objects.add(found.item(objects.size(), item).object());
+        }
+        return Collections.unmodifiableList(objects);
+    }
+
+    /** The number of items in a list of any kind. */
+    public int length(String path) {
+        Found found = find(path);
+        if (!(found.value instanceof List)) {
+            throw found.error("should be a list, but is " + kind(found.value));
+        }
+        return ((List<?>) found.value).size();
     }
 
     /** Whether there is a value or an object at a path. */
     public boolean contains(String path) {
         try {
-            find(Parser.parsePath(path));
+            find(path);
             return true;
         } catch (ConfigException e) {
             return false;
@@ -338,75 +356,110 @@ public final class Config {
     }
 
     private static Mismatch mismatch(Object value, String expected) {
-        String found;
-        if (value instanceof BigInteger) {
-            found = "a number";
-        } else if (value instanceof FloatText) {
-            found = "a float";
-        } else if (value instanceof Boolean) {
-            found = "a bool";
-        } else if (value instanceof String) {
-            found = "a string";
-        } else {
-            found = "a list";
+        if (value instanceof Config) {
+            return new Mismatch("is an object, not a value");
         }
-        return new Mismatch("should be " + expected + ", but is " + found);
+        return new Mismatch("should be " + expected + ", but is " + kind(value));
+    }
+
+    private static String kind(Object value) {
+        if (value instanceof BigInteger) {
+            return "a number";
+        } else if (value instanceof FloatText) {
+            return "a float";
+        } else if (value instanceof Boolean) {
+            return "a bool";
+        } else if (value instanceof String) {
+            return "a string";
+        } else if (value instanceof List) {
+            return "a list";
+        }
+        return "an object";
     }
 
     private <T> T get(String path, Function<Object, T> read) {
-        List<String> keys = Parser.parsePath(path);
-        Object value = find(keys);
-        if (value instanceof Config) {
-            throw error(keys, "is an object, not a value");
-        }
-        try {
-            return read.apply(value);
-        } catch (Mismatch e) {
-            throw error(keys, e.getMessage());
-        }
+        return find(path).read(read);
     }
 
     private <T> List<T> getList(String path, String type, Function<Object, T> read) {
-        return get(
-                path,
-                value -> {
-                    if (!(value instanceof List)) {
-                        throw mismatch(value, type + "[]");
-                    }
-                    List<T> items = new ArrayList<>();
-                    for (Object item : (List<?>) value) {
-                        try {
-                            items.add(read.apply(item));
-                        } catch (Mismatch e) {
-                            int number = items.size() + 1;
-                            throw new Mismatch("item " + number + " " + e.getMessage());
-                        }
-                    }
-                    return Collections.unmodifiableList(items);
-                });
+        Found found = find(path);
+        if (!(found.value instanceof List)) {
+            throw found.error(mismatch(found.value, type + "[]").getMessage());
+        }
+        List<T> items = new ArrayList<>();
+        for (Object item : (List<?>) found.value) {
+            items.add(found.item(items.size(), item).read(read));
+        }
+        return Collections.unmodifiableList(items);
     }
 
-    private Object find(List<String> keys) {
-        Config object = this;
-        for (int i = 0; ; i++) {
-            Object value = object.values.get(keys.get(i));
-            if (value == null) {
-                throw error(keys.subList(0, i + 1), "does not exist");
+    // Finding
+
+    /** A value with its path from the root, for error messages. */
+    private static final class Found {
+        final Object value;
+        private final Found parent;
+        private final String shown;
+
+        Found(Object value, Found parent, String shown) {
+            this.value = value;
+            this.parent = parent;
+            this.shown = shown;
+        }
+
+        Found item(int index, Object item) {
+            return new Found(item, this, String.valueOf(index));
+        }
+
+        Config object() {
+            if (value instanceof Config) {
+                return (Config) value;
             }
-            if (i + 1 == keys.size()) {
-                return value;
+            throw error("is " + (value instanceof List ? "a list" : "a value") + ", not an object");
+        }
+
+        <T> T read(Function<Object, T> read) {
+            try {
+                return read.apply(value);
+            } catch (Mismatch e) {
+                throw error(e.getMessage());
             }
-            if (!(value instanceof Config)) {
-                throw error(keys.subList(0, i + 1), "is a value, not an object");
+        }
+
+        ConfigException error(String problem) {
+            List<String> path = new ArrayList<>();
+            Found found = this;
+            for (; found.parent != null; found = found.parent) {
+                path.add(found.shown);
             }
-            object = (Config) value;
+            Collections.reverse(path);
+            // The first is the object that the search started from.
+            path.addAll(0, ((Config) found.value).path);
+            return new ConfigException("`" + String.join(".", path) + "` " + problem);
         }
     }
 
-    /** Describes a problem at a path inside this object. */
-    private ConfigException error(List<String> keys, String problem) {
-        List<String> full = new ArrayList<>(path);
-        full.addAll(keys);
-        return new ConfigException("`" + Parser.showPath(full) + "` " + problem);
+    private Found find(String path) {
+        Found found = new Found(this, null, null);
+        for (String key : Parser.parsePath(path)) {
+            if (found.value instanceof List && Parser.isIndex(key)) {
+                List<?> items = (List<?>) found.value;
+                // A list never has an index of ten digits or more.
+                int index = key.length() < 10 ? Integer.parseInt(key) : items.size();
+                if (index >= items.size()) {
+                    String count = items.size() + (items.size() == 1 ? " item" : " items");
+                    throw new Found(null, found, key)
+                            .error("does not exist; the list has " + count);
+                }
+                found = found.item(index, items.get(index));
+                continue;
+            }
+            Object value = found.object().values.get(key);
+            found = new Found(value, found, quoteKey(key));
+            if (value == null) {
+                throw found.error("does not exist");
+            }
+        }
+        return found;
     }
 }

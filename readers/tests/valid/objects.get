@@ -1,0 +1,55 @@
+object[]	a	[["x","0"],["x","in"]]
+length	a	2
+length	none	0
+object[]	none	[]
+u8[]	none	[]
+length	p	2
+length	n	error: `n` should be a list, but is a number
+length	o	error: `o` should be a list, but is an object
+length	a.0	error: `a.0` should be a list, but is an object
+length	zz	error: `zz` does not exist
+object	a.0	["x","0"]
+object	a.1.in.b.0	[]
+u8	a.0.x	1
+string	a.0.0	"zero"
+string	a.0."0"	"zero"
+string	a.1.x	"s"
+u8	a.1.x	error: `a.1.x` should be u8, but is a string
+u8[]	a.1.in.b.1.y	[7,8]
+u8	a.1.in.b.1.y.1	8
+u8	p.0	5
+string	p.1	"six"
+u8	p.1	error: `p.1` should be u8, but is a string
+u8[]	p	error: `p.1` should be u8, but is a string
+contains	a.1	true
+contains	a.2	false
+contains	p.1	true
+contains	p.1.x	false
+contains	a.x	false
+u8	o.0.x	3
+u8	o."0".x	3
+u8	o.00	4
+u8	o.0.y	error: `o."0".y` does not exist
+u8	o.1	error: `o."1"` does not exist
+object	a.2	error: `a.2` does not exist; the list has 2 items
+object	none.0	error: `none.0` does not exist; the list has 0 items
+object	o.list.7	error: `o.list.7` does not exist; the list has 1 item
+u8	a.99999999999999999999999.x	error: `a.99999999999999999999999` does not exist; the list has 2 items
+u8	a.18446744073709551616.x	error: `a.18446744073709551616` does not exist; the list has 2 items
+u8	a.x	error: `a` is a list, not an object
+u8	a.01.x	error: `a` is a list, not an object
+u8	a.-1.x	error: `a` is a list, not an object
+u8	a.+1.x	error: `a` is a list, not an object
+u8	p.0.x	error: `p.0` is a value, not an object
+object	a	error: `a` is a list, not an object
+object	p.0	error: `p.0` is a value, not an object
+object[]	p	error: `p.0` is a value, not an object
+object[]	n	error: `n` should be a list of objects, but is a number
+object[]	o	error: `o` should be a list of objects, but is an object
+object[]	zz	error: `zz` does not exist
+u8	a	error: `a` should be u8, but is a list
+u8	a.0	error: `a.0` is an object, not a value
+u8[]	a	error: `a.0` is an object, not a value
+u8[]	a.0	error: `a.0` is an object, not a value
+u8	a.	error: invalid path "a."
+u8	a.."0"	error: invalid path "a..\"0\""

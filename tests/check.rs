@@ -121,6 +121,136 @@ fn exports_leave_out_unset_fields() {
 }
 
 #[test]
+fn exports_of_lists_of_objects() {
+    let template = "
+        obj[] a { u8? x; obj[]? b { u8 y; } obj c { u8? z; } }
+        obj o { obj[] e { u8 x; } }
+    ";
+    let config = "a = [{ x = 1; b = [{ y = 2; }]; c.z = 3; }, {}]; o.e = [];";
+    let root = load(template, config).unwrap();
+    let expected = [
+        (
+            Format::Yaml,
+            "a:
+  - x: 1
+    b:
+      - \"y\": 2
+    c:
+      z: 3
+  - c: {}
+o:
+  e: []
+",
+        ),
+        (
+            Format::Toml,
+            "
+[[a]]
+x = 1
+
+[[a.b]]
+y = 2
+
+[a.c]
+z = 3
+
+[[a]]
+
+[a.c]
+
+[o]
+e = []
+",
+        ),
+        (
+            Format::Json,
+            r#"{
+  "a": [
+    {
+      "x": 1,
+      "b": [
+        {
+          "y": 2
+        }
+      ],
+      "c": {
+        "z": 3
+      }
+    },
+    {
+      "c": {}
+    }
+  ],
+  "o": {
+    "e": []
+  }
+}
+"#,
+        ),
+        (
+            Format::Nix,
+            "{
+  a = [
+    {
+      x = 1;
+      b = [
+        {
+          y = 2;
+        }
+      ];
+      c = {
+        z = 3;
+      };
+    }
+    {
+      c = { };
+    }
+  ];
+  o = {
+    e = [ ];
+  };
+}
+",
+        ),
+    ];
+    for (format, expected) in expected {
+        let text = export(&root, format).unwrap().text;
+        assert!(text.ends_with(expected), "{text}");
+    }
+    let root = load(
+        "obj[] a { u64 x; }",
+        "a = [{ x = 1; }, { x = 0xffffffffffffffff; }];",
+    )
+    .unwrap();
+    let errors = export(&root, Format::Toml).unwrap_err();
+    assert!(errors[0].starts_with("`a.1.x`: "), "{errors:?}");
+}
+
+#[test]
+fn lists_of_objects_have_limits() {
+    // Each level is one pair of brackets and one of braces.
+    let nested = |levels: usize| {
+        let template = "obj[] a { ".repeat(levels) + "u8 x;" + &"}".repeat(levels);
+        let config = "a = [{ ".repeat(levels) + "x = 1;" + &"}]".repeat(levels);
+        body(&template, &config)
+    };
+    assert!(nested(63).unwrap().contains("x=1"));
+    assert!(
+        nested(64)
+            .unwrap_err()
+            .contains("nested more than 128 levels")
+    );
+
+    // The items of a list share the limit on fields with everything else.
+    let template = "obj[] a { obj p.[*] { obj q.[*] { u8 x = 0; } } }";
+    let keys: Vec<String> = (0..700).map(|i| format!("k{i}")).collect();
+    let keys = keys.join(",");
+    let item = format!("{{ p.[{keys}].q.[{keys}] {{}} }}");
+    let error = body(template, &format!("a = [{item}, {item}, {item}];")).unwrap_err();
+    assert!(error.contains("more than 1000000 fields"), "{error}");
+}
+
+#[test]
 fn json_export() {
     let template = r#"
         u64 big; i64 low; f32 f; f64[] floats; bool b; string s;

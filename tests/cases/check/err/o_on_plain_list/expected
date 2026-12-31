@@ -1,0 +1,2 @@
+config:1:5: `a`: expected `u8[]`, found a list of objects
+config:1:23: `b`: expected `u8`, found a list of objects

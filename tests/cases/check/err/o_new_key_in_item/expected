@@ -1,0 +1,1 @@
+config:1:10: new key "k" in `a.0.p` is missing required field `x`

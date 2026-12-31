@@ -1,0 +1,1 @@
+template:1:37: `a` is a list of objects, so a path cannot point into it

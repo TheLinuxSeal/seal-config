@@ -1,7 +1,7 @@
 //! What a template declares, for editors to describe and suggest.
 
 use crate::assist::{Definition, definitions};
-use crate::ast::ValueType;
+use crate::ast::{ExprKind, ValueType};
 use crate::lexer::{Tok, Token, lex};
 use crate::parser::parse_template;
 use crate::tree::{NodeKind, ROOT, Tree, template_tree};
@@ -17,7 +17,8 @@ pub struct Outline {
 /// A field, an object or a collection key.
 #[derive(Debug)]
 pub(crate) struct Shape {
-    /// Empty for the child of an open collection that stands for any other key.
+    /// Empty for the child of an open collection that stands for any other key, and
+    /// for the item of a list.
     pub name: String,
     /// Where it is declared.
     pub pos: Pos,
@@ -30,6 +31,14 @@ pub(crate) enum ShapeKind {
     Object {
         children: Vec<Shape>,
         collection: bool,
+    },
+    /// A list of objects.
+    List {
+        /// Describes every item.
+        item: Box<Shape>,
+        optional: bool,
+        /// Shortened: `[...]` or `[]`.
+        default: Option<&'static str>,
     },
     Value {
         ty: ValueType,
@@ -78,14 +87,27 @@ fn shape(tree: &Tree, id: usize, source: &Source) -> Shape {
                 .as_ref()
                 .and_then(|(min, max)| Some(format!("{}..{}", min.data(*ty)?, max.data(*ty)?))),
         },
-        // Only a config can cause this, and there is none.
-        NodeKind::Broken => ShapeKind::Object {
+        NodeKind::List {
+            optional,
+            any: Some(any),
+            default,
+            ..
+        } => ShapeKind::List {
+            item: Box::new(shape(tree, *any, source)),
+            optional: *optional,
+            default: default.map(|expr| match expr.kind {
+                ExprKind::Objects(_) => "[...]",
+                _ => "[]",
+            }),
+        },
+        // Only a config can cause these, and there is none.
+        NodeKind::List { any: None, .. } | NodeKind::Broken => ShapeKind::Object {
             children: Vec::new(),
             collection: false,
         },
     };
     Shape {
-        name: node.name.to_string(),
+        name: node.name().to_string(),
         pos: node.pos,
         comment: match node.explicit {
             true => source.comment_above(node.pos),

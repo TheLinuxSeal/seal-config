@@ -34,12 +34,21 @@ fn write_fields(fields: &[(String, Node)], out: &mut String) {
                 write_fields(fields, out);
                 out.push('}');
             }
+            Node::List(items) => {
+                out.push_str("=[");
+                for (i, fields) in items.iter().enumerate() {
+                    out.push_str(if i == 0 { "{" } else { ",{" });
+                    write_fields(fields, out);
+                    out.push('}');
+                }
+                out.push(']');
+            }
             Node::Value(value) => {
                 let _ = write!(out, "={value}");
-                if i + 1 < fields.len() {
-                    out.push(';');
-                }
             }
+        }
+        if i + 1 < fields.len() && !matches!(node, Node::Object(_)) {
+            out.push(';');
         }
     }
 }
