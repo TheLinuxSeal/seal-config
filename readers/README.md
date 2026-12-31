@@ -66,7 +66,43 @@ for key in profiles.keys():
 
 Test it with `python3 readers/python/test_shared.py`.
 
+## C
+
+Copy `c/sealconf.h` and `c/sealconf.c` into your project. They need C99 and
+nothing else, and the header also works from C++.
+
+```c
+#include "sealconf.h"
+
+sealconf_error error;
+sealconf *config = sealconf_load("game.slcfc", &error);
+uint32_t memory;
+if (!config || !sealconf_get_u32(config, "max_mem_mb", &memory, &error)) {
+    fprintf(stderr, "%s\n", error.message);
+    exit(1);
+}
+
+const sealconf *profiles = sealconf_get_object(config, "profiles", &error);
+for (size_t i = 0; profiles && i < sealconf_key_count(profiles); i++) {
+    char *key = sealconf_quote_key(sealconf_key(profiles, i).data);
+    const sealconf *profile = key ? sealconf_get_object(profiles, key, &error) : NULL;
+    uint8_t distance;
+    if (profile && sealconf_get_u8(profile, "render_distance", &distance, &error)) {
+        printf("%s: %d\n", key, distance);
+    }
+    free(key);
+}
+sealconf_free(config);
+```
+
+`sealconf_free` releases the config with all its objects and strings. Lists and
+quoted keys are separate: release those with `free`. Error messages are cut at
+511 bytes, and paths cannot contain zero bytes.
+
+Test it with `readers/c/test.sh`.
+
 ## Checking for changes
 
 A compiled file's header holds a hash of the template and config it was made
-from. `source_hash` (Rust and Python) and `Config.sourceHash` (Java) return it.
+from. `source_hash` (Rust and Python), `Config.sourceHash` (Java) and
+`sealconf_source_hash` (C) return it.
