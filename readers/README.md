@@ -46,7 +46,27 @@ Java has no unsigned types, so `getU8` and `getU16` return `int`, `getU32` retur
 
 Test it with `readers/java/test.sh`.
 
+## Python
+
+Copy `python/sealconf_reader.py` into your project, or run
+`pip install ./readers/python`. It needs Python 3.9 or later.
+
+```python
+from sealconf_reader import Config, quote_key
+
+config = Config.load("game.slcfc")
+memory = config.get_u32("max_mem_mb")
+name = config.get_string("profiles.small.name")
+
+profiles = config.get_object("profiles")
+for key in profiles.keys():
+    distance = profiles.get_object(quote_key(key)).get_u8("render_distance")
+    print(f"{key}: {distance}")
+```
+
+Test it with `python3 readers/python/test_shared.py`.
+
 ## Checking for changes
 
 A compiled file's header holds a hash of the template and config it was made
-from. `source_hash` (Rust) and `Config.sourceHash` (Java) return it.
+from. `source_hash` (Rust and Python) and `Config.sourceHash` (Java) return it.
