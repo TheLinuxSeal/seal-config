@@ -1,19 +1,23 @@
 //! Compiler for Seal Config. See `SPEC.md` for the language.
 
+mod assist;
 pub mod ast;
 mod config;
 mod error;
 mod eval;
 mod export;
 mod lexer;
+mod outline;
 mod output;
 mod parser;
 mod rules;
 mod tree;
 mod types;
 
+pub use assist::{Description, Suggestion, SuggestionKind, describe, suggest};
 pub use error::{Diagnostic, Error, Pos, Result, Source};
 pub use export::{Export, Format, export};
+pub use outline::Outline;
 pub use output::{FORMAT_VERSION, to_compiled};
 pub use parser::{MAX_NESTING, parse_config, parse_template};
 pub use tree::{Node, check_template, resolve};

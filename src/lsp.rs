@@ -1,14 +1,15 @@
 //! A language server: editors start `sealconf lsp` and exchange JSON messages with
-//! it to show mistakes while a file is being edited.
+//! it to show mistakes, suggestions and descriptions while a file is being edited.
 //!
 //! <https://microsoft.github.io/language-server-protocol/>
 
-use sealconf::{Diagnostic, Error, Pos, Source};
+use sealconf::{Diagnostic, Error, Outline, Pos, Source, SuggestionKind};
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap};
 use std::io::{self, BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::rc::Rc;
 use std::sync::mpsc;
 
 const ERROR: u8 = 1;
@@ -103,6 +104,21 @@ struct Document {
     kind: Option<Kind>,
     text: String,
     version: Value,
+    /// For templates: what the last version without mistakes declared. Files have
+    /// mistakes most of the time while they are being edited.
+    outline: Option<Rc<Outline>>,
+}
+
+impl Document {
+    fn set_text(&mut self, text: &str, version: &Value) {
+        self.text = text.to_string();
+        self.version = version.clone();
+        if self.kind == Some(Kind::Template)
+            && let Ok(outline) = Outline::new(text)
+        {
+            self.outline = Some(outline.into());
+        }
+    }
 }
 
 #[derive(Default)]
@@ -119,6 +135,8 @@ struct Server {
     default_template: Option<PathBuf>,
     /// Whether the editor can show other places next to a mistake.
     related: bool,
+    /// Whether the editor can show formatted descriptions.
+    markdown: bool,
 }
 
 /// A template that a config is checked against.
@@ -155,6 +173,8 @@ impl Server {
                             "positionEncoding": "utf-16",
                             // Editors send the whole text after every change.
                             "textDocumentSync": { "openClose": true, "change": 1 },
+                            "completionProvider": { "triggerCharacters": [".", "["] },
+                            "hoverProvider": true,
                         },
                         "serverInfo": {
                             "name": "sealconf",
@@ -170,6 +190,14 @@ impl Server {
                 self.state = State::ShutDown;
                 self.reply(id, Value::Null);
             }
+            ("textDocument/completion", _) => {
+                let result = self.suggest(params).unwrap_or_default();
+                self.reply(id, result.into());
+            }
+            ("textDocument/hover", _) => {
+                let result = self.describe(params).unwrap_or_default();
+                self.reply(id, result);
+            }
             _ => self.fail(id, METHOD_NOT_FOUND, &format!("unknown method: {method}")),
         }
     }
@@ -183,6 +211,10 @@ impl Server {
             .and_then(uri_to_path);
         self.related = params["capabilities"]["textDocument"]["publishDiagnostics"]["relatedInformation"]
             == true;
+        let formats = &params["capabilities"]["textDocument"]["hover"]["contentFormat"];
+        self.markdown = formats
+            .as_array()
+            .is_some_and(|all| all.iter().any(|format| format == "markdown"));
         self.configure(&params["initializationOptions"]);
     }
 
@@ -210,12 +242,14 @@ impl Server {
                 let Some(text) = document["text"].as_str() else {
                     return;
                 };
-                let opened = Document {
+                let mut opened = Document {
                     path: uri_to_path(uri),
                     kind: kind_of(uri),
-                    text: text.to_string(),
-                    version: document["version"].clone(),
+                    text: String::new(),
+                    version: Value::Null,
+                    outline: None,
                 };
+                opened.set_text(text, &document["version"]);
                 self.documents.insert(uri.to_string(), opened);
                 self.mark_changed(uri);
             }
@@ -223,8 +257,7 @@ impl Server {
                 let changes = params["contentChanges"].as_array();
                 let text = changes.and_then(|all| all.last()?["text"].as_str());
                 if let (Some(opened), Some(text)) = (self.documents.get_mut(uri), text) {
-                    opened.text = text.to_string();
-                    opened.version = document["version"].clone();
+                    opened.set_text(text, &document["version"]);
                     self.mark_changed(uri);
                 }
             }
@@ -273,6 +306,73 @@ impl Server {
             let version = document.version.clone();
             self.publish(&uri, &version, &found);
         }
+    }
+
+    /// The document and position that a request is about, whether the document is a
+    /// template, and what its template declares.
+    fn locate(&self, params: &Value) -> Option<(&str, Pos, bool, Option<Rc<Outline>>)> {
+        let document = self
+            .documents
+            .get(params["textDocument"]["uri"].as_str()?)?;
+        let is_template = document.kind? == Kind::Template;
+        let pos = position(&document.text, &params["position"])?;
+        let outline = if is_template {
+            document.outline.clone()
+        } else {
+            let template = self.find_template(document);
+            template.and_then(|t| match self.documents.get(&t.uri) {
+                Some(open) => open.outline.clone(),
+                None => Outline::new(&t.text.ok()?).ok().map(Rc::new),
+            })
+        };
+        Some((&document.text, pos, is_template, outline))
+    }
+
+    fn suggest(&self, params: &Value) -> Option<Vec<Value>> {
+        let (text, pos, is_template, outline) = self.locate(params)?;
+        let found = sealconf::suggest(text, pos, is_template, outline.as_deref());
+        let show = |(index, suggestion): (usize, &sealconf::Suggestion)| {
+            let kind = match suggestion.kind {
+                SuggestionKind::Function => 3,
+                SuggestionKind::Field => 5,
+                SuggestionKind::Variable => 6,
+                SuggestionKind::Object => 9,
+                SuggestionKind::Keyword => 14,
+            };
+            json!({
+                "label": suggestion.name,
+                "insertText": suggestion.text,
+                "kind": kind,
+                "detail": suggestion.detail,
+                // Keeps the order of the template.
+                "sortText": format!("{index:06}"),
+            })
+        };
+        Some(found.iter().enumerate().map(show).collect())
+    }
+
+    fn describe(&self, params: &Value) -> Option<Value> {
+        let (text, pos, is_template, outline) = self.locate(params)?;
+        let found = sealconf::describe(text, pos, is_template, outline.as_deref())?;
+        let mut value = found.code;
+        if self.markdown {
+            value = format!("```sealconf\n{value}\n```");
+        }
+        if let Some(note) = found.note {
+            value += &format!("\n\n{note}");
+        }
+        let kind = if self.markdown {
+            "markdown"
+        } else {
+            "plaintext"
+        };
+        Some(json!({
+            "contents": { "kind": kind, "value": value },
+            "range": {
+                "start": range(text, found.start)["start"],
+                "end": range(text, found.end)["start"],
+            },
+        }))
     }
 
     fn check_template(&self, document: &Document) -> Vec<Value> {
@@ -462,6 +562,24 @@ fn range(text: &str, pos: Pos) -> Value {
     json!({
         "start": { "line": pos.line - 1, "character": first },
         "end": { "line": pos.line - 1, "character": last },
+    })
+}
+
+/// The opposite of `range`: converts a position from the protocol. Positions after
+/// the end of a line mean its end.
+fn position(text: &str, position: &Value) -> Option<Pos> {
+    let number = |name: &str| usize::try_from(position[name].as_u64()?).ok();
+    let (line, character) = (number("line")?, number("character")?);
+    let content = text.split('\n').nth(line)?;
+    let content = content.strip_suffix('\r').unwrap_or(content);
+    let mut units = 0;
+    let before = content.chars().take_while(|c| {
+        units += c.len_utf16();
+        units <= character
+    });
+    Some(Pos {
+        line: line + 1,
+        col: before.count() + 1,
     })
 }
 

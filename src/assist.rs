@@ -1,0 +1,730 @@
+//! Suggestions and descriptions for editors.
+//!
+//! A file is rarely valid while it is being edited, so this does not parse it. It
+//! works out where the cursor is from the tokens before it, and looks up the names
+//! there in the template's outline.
+
+use crate::Pos;
+use crate::ast::Scalar;
+use crate::lexer::{Tok, Token, lex};
+use crate::outline::{Outline, Shape, ShapeKind, Source, until_value_end};
+use crate::parser::{is_reserved, show_key};
+use std::collections::HashSet;
+
+/// The most nodes to compare when a path has key lists.
+const MAX_NODES: usize = 100;
+
+const TYPES: [&str; 12] = [
+    "u8", "u16", "u32", "u64", "i8", "i16", "i32", "i64", "f32", "f64", "bool", "string",
+];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Suggestion {
+    pub name: String,
+    /// The name as it must be written, with quotes if it needs them.
+    pub text: String,
+    pub kind: SuggestionKind,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SuggestionKind {
+    Field,
+    Object,
+    Variable,
+    Function,
+    Keyword,
+}
+
+/// What the name at a position means.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Description {
+    pub start: Pos,
+    pub end: Pos,
+    /// Its declaration, as in a template.
+    pub code: String,
+    pub note: Option<&'static str>,
+}
+
+/// A local variable, a parameter or a function.
+#[derive(Debug, Clone)]
+pub(crate) struct Definition {
+    pub name: String,
+    pub is_function: bool,
+    pub local: bool,
+    pub code: String,
+}
+
+/// One step of a path that is being written.
+#[derive(Debug, Clone)]
+enum Segment {
+    Key(String),
+    List { keys: Vec<String>, star: bool },
+}
+
+/// What belongs at a position.
+enum Place {
+    /// A key of the object at `path`.
+    Key {
+        path: Vec<Segment>,
+        /// The other keys, if this is inside brackets.
+        list: Option<Vec<String>>,
+        /// Whether a statement starts here.
+        first: bool,
+        /// Whether a type comes before the path.
+        typed: bool,
+    },
+    /// Part of a value.
+    Value {
+        /// The field being set, or nothing in locals and functions.
+        field: Vec<Segment>,
+        /// The keys before this one, as in `a.b.`.
+        before: Vec<String>,
+        /// The parameters and variables of the function around it.
+        names: Vec<Definition>,
+    },
+    Type,
+    /// The start of a statement in a function.
+    Body,
+}
+
+enum Frame {
+    Block(Vec<Segment>),
+    Function(Vec<Definition>),
+    Unknown,
+}
+
+/// Suggests what to write at a position in a template or config. `outline`
+/// describes the template, if it is known.
+pub fn suggest(
+    text: &str,
+    pos: Pos,
+    is_template: bool,
+    outline: Option<&Outline>,
+) -> Vec<Suggestion> {
+    let end = Source::new(text, &[]).offset(pos);
+    // The extra token disappears if the cursor is in a comment, and causes an
+    // error if it is in a string.
+    let Ok(mut tokens) = lex(&format!("{};", &text[..end])) else {
+        return Vec::new();
+    };
+    tokens.pop();
+    if tokens.pop().is_none_or(|token| token.pos != pos) {
+        return Vec::new();
+    }
+    // Leave out what has been typed of the name so far.
+    match tokens.last() {
+        Some(Token { tok, end, .. }) if *end == pos => match tok {
+            Tok::Ident(_) => {
+                tokens.pop();
+            }
+            Tok::Int(_) | Tok::Float { .. } | Tok::Str(_) | Tok::CurrentKey => return Vec::new(),
+            _ => {}
+        },
+        _ => {}
+    }
+
+    let all = lex_valid_part(text);
+    let source = Source::new(text, &all);
+    let Some(place) = place(&source, &tokens) else {
+        return Vec::new();
+    };
+    let mut out = Suggestions::default();
+    match place {
+        Place::Type => out.types(),
+        Place::Body => {
+            out.keyword("return");
+            out.types();
+        }
+        Place::Key {
+            path,
+            list,
+            first,
+            typed,
+        } => {
+            // After a type comes a new name, unless it is inside another object.
+            if !(first && typed) {
+                let nodes = outline.map_or(Vec::new(), |o| find(&o.root, &path));
+                if let Some(node) = nodes.first()
+                    && (list.is_none() || node.is_collection())
+                {
+                    let used = list.unwrap_or_default();
+                    let children = node.children().iter();
+                    children
+                        .filter(|child| !used.contains(&child.name))
+                        .for_each(|child| out.shape(child));
+                }
+            }
+            if first && !typed && path.is_empty() {
+                out.keyword("local");
+            }
+            if first && !typed && is_template {
+                out.keyword("obj");
+                out.types();
+            }
+        }
+        Place::Value {
+            field,
+            before,
+            names,
+        } => {
+            let root = outline.map(|outline| &outline.root);
+            if !before.is_empty() {
+                let nodes = root.and_then(|root| resolve(root, &field, &before));
+                if let Some(node) = nodes.unwrap_or_default().first() {
+                    node.children().iter().for_each(|child| out.shape(child));
+                }
+                return out.list;
+            }
+            let target = root.map_or(Vec::new(), |root| find(root, &field));
+            let scalar = target.first().and_then(|node| match &node.kind {
+                ShapeKind::Value { ty, .. } => Some(ty.scalar),
+                ShapeKind::Object { .. } => None,
+            });
+            if matches!(scalar, None | Some(Scalar::Bool)) {
+                out.keyword("true");
+                out.keyword("false");
+            }
+            for definition in names.into_iter().chain(definitions(&source, is_template)) {
+                out.definition(definition);
+            }
+            for function in outline.iter().flat_map(|outline| &outline.functions) {
+                out.definition(function.clone());
+            }
+            if let Some(root) = root {
+                for object in enclosing(root, &field) {
+                    object.children().iter().for_each(|child| out.shape(child));
+                }
+            }
+            let in_collection = |root| {
+                (0..field.len()).any(|n| {
+                    find(root, &field[..n])
+                        .first()
+                        .is_some_and(|n| n.is_collection())
+                })
+            };
+            if root.is_some_and(in_collection) {
+                out.keyword("$key");
+            }
+        }
+    }
+    out.list
+}
+
+/// Describes the name at a position.
+pub fn describe(
+    text: &str,
+    pos: Pos,
+    is_template: bool,
+    outline: Option<&Outline>,
+) -> Option<Description> {
+    let tokens = lex_valid_part(text);
+    let source = Source::new(text, &tokens);
+    let index = tokens.iter().position(|token| {
+        token.pos <= pos && pos <= token.end && matches!(token.tok, Tok::Ident(_) | Tok::Str(_))
+    })?;
+    let token = &tokens[index];
+    let name = match &token.tok {
+        Tok::Ident(name) if !is_reserved(name) => name,
+        Tok::Str(name) => name,
+        _ => return None,
+    };
+    let answer = |code: String, note| {
+        Some(Description {
+            start: token.pos,
+            end: token.end,
+            code,
+            note,
+        })
+    };
+    let called = tokens
+        .get(index + 1)
+        .is_some_and(|next| next.tok == Tok::LParen);
+    let defined = |names: Vec<Definition>| {
+        let own = names.into_iter().chain(definitions(&source, is_template));
+        let shared = outline.iter().flat_map(|outline| &outline.functions);
+        own.chain(shared.cloned())
+            .find(|definition| definition.name == *name && definition.is_function == called)
+    };
+    let root = outline.map(|outline| &outline.root);
+
+    let (path, nodes) = match place(&source, &tokens[..index])? {
+        Place::Key { .. } if called => return answer(defined(Vec::new())?.code, None),
+        Place::Key { mut path, .. } => {
+            path.push(Segment::Key(name.clone()));
+            let nodes = find(root?, &path);
+            (path, nodes)
+        }
+        Place::Value {
+            field,
+            mut before,
+            names,
+        } => {
+            if before.is_empty() {
+                // A string in a value is only a string.
+                if matches!(token.tok, Tok::Str(_)) {
+                    return None;
+                }
+                if let Some(definition) = defined(names) {
+                    return answer(definition.code, None);
+                }
+            }
+            before.push(name.clone());
+            let nodes = resolve(root?, &field, &before)?;
+            (before.into_iter().map(Segment::Key).collect(), nodes)
+        }
+        Place::Type | Place::Body => return None,
+    };
+    let node = nodes.first()?;
+    // With several keys, only show what they have in common.
+    let same = nodes.iter().all(|other| other.detail() == node.detail());
+    let path: Vec<String> = path.iter().map(Segment::show).collect();
+    let path = path.join(".");
+    match &node.kind {
+        ShapeKind::Object { .. } => {
+            let dot = if node.is_collection() { "." } else { "" };
+            answer(format!("obj {path}{dot}{}", node.key_set()), None)
+        }
+        ShapeKind::Value { ty, .. } if !same => answer(
+            format!("{ty} {path}"),
+            Some("The default depends on the key."),
+        ),
+        ShapeKind::Value { ty, default, .. } => {
+            let note = default.is_none().then_some("Required: it has no default.");
+            answer(format!("{ty} {path}{}", node.rest()), note)
+        }
+    }
+}
+
+impl Shape {
+    fn children(&self) -> &[Shape] {
+        match &self.kind {
+            ShapeKind::Object { children, .. } => children,
+            ShapeKind::Value { .. } => &[],
+        }
+    }
+
+    fn is_collection(&self) -> bool {
+        let ShapeKind::Object { collection, .. } = &self.kind else {
+            return false;
+        };
+        *collection
+    }
+
+    /// Finds a child. In an open collection, every key has one.
+    fn child(&self, name: &str) -> Option<&Shape> {
+        let children = self.children();
+        let find = |name: &str| children.iter().find(|child| child.name == name);
+        find(name).or_else(|| find(""))
+    }
+
+    /// The keys of a collection, as in its declaration.
+    fn key_set(&self) -> String {
+        if !self.is_collection() {
+            return String::new();
+        }
+        let show = |child: &Shape| match child.name.as_str() {
+            "" => "*".to_string(),
+            name => show_key(name),
+        };
+        let keys: Vec<String> = self.children().iter().map(show).collect();
+        format!("[{}]", keys.join(", "))
+    }
+
+    /// The part of a field's declaration after its name.
+    fn rest(&self) -> String {
+        let ShapeKind::Value { default, range, .. } = &self.kind else {
+            return String::new();
+        };
+        let default = default.as_ref().map(|text| format!(" = {text}"));
+        let range = range.as_ref().map(|text| format!(" in {text}"));
+        default.unwrap_or_default() + &range.unwrap_or_default()
+    }
+
+    fn detail(&self) -> String {
+        match &self.kind {
+            ShapeKind::Object { .. } => format!("obj {}", self.key_set()).trim_end().to_string(),
+            ShapeKind::Value { ty, default, .. } => {
+                let required = if default.is_none() { " (required)" } else { "" };
+                format!("{ty}{}{required}", self.rest())
+            }
+        }
+    }
+}
+
+impl Segment {
+    fn show(&self) -> String {
+        match self {
+            Segment::Key(key) => show_key(key),
+            Segment::List { keys, star } => {
+                let mut keys: Vec<String> = keys.iter().map(|key| show_key(key)).collect();
+                if *star {
+                    keys.push("*".to_string());
+                }
+                format!("[{}]", keys.join(", "))
+            }
+        }
+    }
+}
+
+/// Everything that a path refers to: more than one node if it has key lists.
+fn find<'s>(root: &'s Shape, path: &[Segment]) -> Vec<&'s Shape> {
+    let mut nodes = vec![root];
+    for segment in path {
+        let mut next: Vec<&Shape> = Vec::new();
+        for node in nodes {
+            match segment {
+                Segment::Key(key) => next.extend(node.child(key)),
+                Segment::List { star: true, .. } => next.extend(node.children()),
+                Segment::List { keys, .. } => {
+                    next.extend(keys.iter().filter_map(|key| node.child(key)));
+                }
+            }
+            next.truncate(MAX_NODES);
+        }
+        nodes = next;
+    }
+    nodes
+}
+
+/// The objects whose fields a value can name directly, from the inside out.
+/// Collections are left out, because their keys must not capture names.
+fn enclosing<'s>(root: &'s Shape, field: &[Segment]) -> Vec<&'s Shape> {
+    let parents = (0..field.len().max(1)).rev();
+    parents
+        .filter_map(|length| find(root, &field[..length]).first().copied())
+        .filter(|node| !node.is_collection())
+        .collect()
+}
+
+/// Finds what `keys` refers to in the value of a field.
+fn resolve<'s>(root: &'s Shape, field: &[Segment], keys: &[String]) -> Option<Vec<&'s Shape>> {
+    let first = enclosing(root, field)
+        .into_iter()
+        .find_map(|object| object.child(&keys[0]))?;
+    let rest: Vec<Segment> = keys[1..].iter().cloned().map(Segment::Key).collect();
+    Some(find(first, &rest))
+}
+
+/// The tokens up to the first one that is not valid.
+fn lex_valid_part(text: &str) -> Vec<Token> {
+    lex(text)
+        .or_else(|error| lex(&text[..Source::new(text, &[]).offset(error.pos)]))
+        .unwrap_or_default()
+}
+
+/// Works out what belongs after some tokens. Returns `None` if nothing does, or if
+/// it is not clear.
+fn place(source: &Source, tokens: &[Token]) -> Option<Place> {
+    let mut frames = vec![Frame::Block(Vec::new())];
+    let mut start = 0;
+    for (index, token) in tokens.iter().enumerate() {
+        let statement = &tokens[start..index];
+        match token.tok {
+            Tok::Semi => {
+                if let Some(Frame::Function(names)) = frames.last_mut() {
+                    names.extend(definition(source, statement));
+                }
+            }
+            Tok::LBrace => {
+                let frame = open(source, frames.last()?, statement);
+                frames.push(frame);
+            }
+            Tok::RBrace => {
+                frames.pop();
+            }
+            _ => continue,
+        }
+        start = index + 1;
+    }
+
+    let statement = &tokens[start..];
+    let prefix = match frames.pop()? {
+        Frame::Block(prefix) => prefix,
+        Frame::Function(names) => {
+            let value = match statement.first() {
+                None => return Some(Place::Body),
+                Some(first) if is_word(first, "return") => &statement[1..],
+                Some(_) => after_eq(statement)?,
+            };
+            return value_place(value, Vec::new(), names);
+        }
+        Frame::Unknown => return None,
+    };
+    let is_local = statement
+        .first()
+        .is_some_and(|first| is_word(first, "local"));
+    if is_local {
+        return match after_eq(statement) {
+            Some(value) => value_place(value, Vec::new(), Vec::new()),
+            None if statement.len() == 1 => Some(Place::Type),
+            None => None,
+        };
+    }
+    let rest = without_type(statement);
+    let typed = rest.len() < statement.len();
+    if let Some(value) = after_eq(rest) {
+        let path = rest.len() - value.len() - 1;
+        let (path, PathEnd::Key) = read_path(&rest[..path])? else {
+            return None;
+        };
+        return value_place(value, [prefix, path].concat(), Vec::new());
+    }
+    let (path, end) = read_path(rest)?;
+    let list = match end {
+        PathEnd::Key => return None,
+        PathEnd::Dot => None,
+        PathEnd::List(keys) => Some(keys),
+    };
+    Some(Place::Key {
+        first: rest.is_empty(),
+        path: [prefix, path].concat(),
+        list,
+        typed,
+    })
+}
+
+/// What a `{` after a statement opens.
+fn open(source: &Source, outer: &Frame, statement: &[Token]) -> Frame {
+    let Frame::Block(prefix) = outer else {
+        return Frame::Unknown;
+    };
+    if let Some(parens) = statement.iter().position(|t| t.tok == Tok::LParen) {
+        let parameters = statement[parens + 1..].split(|t| t.tok == Tok::Comma);
+        return Frame::Function(
+            parameters
+                .filter_map(|tokens| {
+                    let rest = without_type(tokens);
+                    let Tok::Ident(name) = &rest.first()?.tok else {
+                        return None;
+                    };
+                    let end = tokens.len() - rest.len() + 1;
+                    (end > 1).then(|| Definition {
+                        name: name.clone(),
+                        is_function: false,
+                        local: true,
+                        code: source.slice(&tokens[..end]),
+                    })
+                })
+                .collect(),
+        );
+    }
+    let path = without_type(statement);
+    let path = match path.split_last() {
+        Some((last, path)) if last.tok == Tok::Eq => path,
+        _ => path,
+    };
+    match read_path(path) {
+        Some((path, PathEnd::Key)) => Frame::Block([prefix.clone(), path].concat()),
+        _ => Frame::Unknown,
+    }
+}
+
+/// What the last token of an unfinished path is.
+enum PathEnd {
+    Key,
+    /// A dot, or nothing at all: a key must follow.
+    Dot,
+    /// An open bracket with some keys, where another key must follow.
+    List(Vec<String>),
+}
+
+fn read_path(tokens: &[Token]) -> Option<(Vec<Segment>, PathEnd)> {
+    let mut path = Vec::new();
+    let mut rest = tokens.iter().map(|token| &token.tok);
+    loop {
+        match rest.next() {
+            None => return Some((path, PathEnd::Dot)),
+            Some(Tok::Ident(key) | Tok::Str(key)) => path.push(Segment::Key(key.clone())),
+            Some(Tok::LBracket) => {
+                let (mut keys, mut star) = (Vec::new(), false);
+                loop {
+                    match rest.next() {
+                        None => return Some((path, PathEnd::List(keys))),
+                        Some(Tok::Ident(key) | Tok::Str(key)) => keys.push(key.clone()),
+                        Some(Tok::Star) => star = true,
+                        _ => return None,
+                    }
+                    match rest.next()? {
+                        Tok::Comma => {}
+                        Tok::RBracket => break,
+                        _ => return None,
+                    }
+                }
+                path.push(Segment::List { keys, star });
+            }
+            Some(_) => return None,
+        }
+        match rest.next() {
+            None => return Some((path, PathEnd::Key)),
+            Some(Tok::Dot) => {}
+            Some(_) => return None,
+        }
+    }
+}
+
+/// The place at the end of an unfinished value.
+fn value_place(value: &[Token], field: Vec<Segment>, names: Vec<Definition>) -> Option<Place> {
+    if until_value_end(value).len() < value.len() {
+        // In the range after `in`.
+        return None;
+    }
+    let mut before = Vec::new();
+    let mut rest = value;
+    while let [start @ .., key, dot] = rest
+        && dot.tok == Tok::Dot
+    {
+        match &key.tok {
+            Tok::Ident(name) => before.push(name.clone()),
+            Tok::Str(name) => before.push(name.clone()),
+            _ => return None,
+        }
+        rest = start;
+    }
+    let after_operator = rest.last().is_none_or(|last| {
+        matches!(
+            last.tok,
+            Tok::Plus
+                | Tok::Minus
+                | Tok::Star
+                | Tok::Slash
+                | Tok::LParen
+                | Tok::LBracket
+                | Tok::Comma
+        )
+    });
+    before.reverse();
+    after_operator.then_some(Place::Value {
+        field,
+        before,
+        names,
+    })
+}
+
+fn is_word(token: &Token, word: &str) -> bool {
+    matches!(&token.tok, Tok::Ident(name) if name == word)
+}
+
+fn after_eq(statement: &[Token]) -> Option<&[Token]> {
+    let eq = statement.iter().position(|token| token.tok == Tok::Eq)?;
+    Some(&statement[eq + 1..])
+}
+
+/// Removes a type from the start, if there is one.
+fn without_type(tokens: &[Token]) -> &[Token] {
+    match tokens {
+        [first, rest @ ..] if is_word(first, "obj") => rest,
+        [first, rest @ ..] if TYPES.iter().any(|ty| is_word(first, ty)) => match rest {
+            [open, close, rest @ ..] if open.tok == Tok::LBracket && close.tok == Tok::RBracket => {
+                rest
+            }
+            _ => rest,
+        },
+        _ => tokens,
+    }
+}
+
+/// Reads the start of a statement as a definition: a variable or a function.
+fn definition(source: &Source, statement: &[Token]) -> Option<Definition> {
+    let local = is_word(statement.first()?, "local");
+    let typed = &statement[usize::from(local)..];
+    let rest = without_type(typed);
+    let [name, after, ..] = rest else {
+        return None;
+    };
+    let Tok::Ident(text) = &name.tok else {
+        return None;
+    };
+    if rest.len() == typed.len() {
+        return None;
+    }
+    let is_function = after.tok == Tok::LParen;
+    let end = match after.tok {
+        Tok::LParen => 1 + statement.iter().position(|t| t.tok == Tok::RParen)?,
+        Tok::Eq => {
+            let value = after_eq(statement)?;
+            statement.len() - value.len() + until_value_end(value).len()
+        }
+        _ => return None,
+    };
+    Some(Definition {
+        name: text.clone(),
+        is_function,
+        local,
+        code: source.slice(&statement[..end]),
+    })
+}
+
+/// The locals and functions of a file. In a template, a variable without `local`
+/// is a field.
+pub(crate) fn definitions(source: &Source, is_template: bool) -> Vec<Definition> {
+    let mut found = Vec::new();
+    let mut depth = 0usize;
+    let mut start = 0;
+    for (index, token) in source.tokens.iter().enumerate() {
+        match token.tok {
+            Tok::Semi | Tok::LBrace | Tok::Eof if depth == 0 => {
+                found.extend(definition(source, &source.tokens[start..index]));
+            }
+            Tok::Semi | Tok::LBrace | Tok::RBrace => {}
+            _ => continue,
+        }
+        match token.tok {
+            Tok::LBrace => depth += 1,
+            Tok::RBrace => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        start = index + 1;
+    }
+    found.retain(|found| found.local || (found.is_function && is_template));
+    found
+}
+
+/// Suggestions, without repeats: the first with a name hides the others.
+#[derive(Default)]
+struct Suggestions {
+    list: Vec<Suggestion>,
+    seen: HashSet<(String, bool)>,
+}
+
+impl Suggestions {
+    fn add(&mut self, name: &str, text: String, kind: SuggestionKind, detail: String) {
+        let is_function = kind == SuggestionKind::Function;
+        if self.seen.insert((name.to_string(), is_function)) {
+            self.list.push(Suggestion {
+                name: name.to_string(),
+                text,
+                kind,
+                detail,
+            });
+        }
+    }
+
+    fn keyword(&mut self, word: &str) {
+        let kind = SuggestionKind::Keyword;
+        self.add(word, word.to_string(), kind, String::new());
+    }
+
+    fn types(&mut self) {
+        TYPES.iter().for_each(|ty| self.keyword(ty));
+    }
+
+    fn definition(&mut self, definition: Definition) {
+        let kind = match definition.is_function {
+            true => SuggestionKind::Function,
+            false => SuggestionKind::Variable,
+        };
+        let name = definition.name;
+        self.add(&name, name.clone(), kind, definition.code);
+    }
+
+    fn shape(&mut self, shape: &Shape) {
+        let kind = match shape.kind {
+            ShapeKind::Object { .. } => SuggestionKind::Object,
+            ShapeKind::Value { .. } => SuggestionKind::Field,
+        };
+        if !shape.name.is_empty() {
+            self.add(&shape.name, show_key(&shape.name), kind, shape.detail());
+        }
+    }
+}

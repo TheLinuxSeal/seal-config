@@ -1,10 +1,13 @@
 # Seal Config for VS Code
 
 - Shows mistakes in templates (`.slcft`) and configs (`.slcf`) while you type.
-- Colours for both, and for compiled files (`.slcfc`).
-- Comment toggling, and automatic closing of brackets and quotes.
+- Suggests fields, keys, variables and functions.
+- Shows a field's type, default and range when you point at it.
 
-Finding mistakes needs the `sealconf` program. Everything else works without it.
+These need the `sealconf` program. The rest works without it:
+
+- Colours for templates, configs and compiled files (`.slcfc`).
+- Comment toggling, and automatic closing of brackets and quotes.
 
 ## Install
 

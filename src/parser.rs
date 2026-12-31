@@ -63,7 +63,7 @@ pub(crate) fn quote(text: &str) -> String {
     out
 }
 
-fn is_reserved(name: &str) -> bool {
+pub(crate) fn is_reserved(name: &str) -> bool {
     matches!(name, "local" | "obj" | "in" | "return" | "true" | "false")
         || Scalar::from_name(name).is_some()
 }

@@ -122,6 +122,12 @@ pub fn check_template(template: &[TemplateStmt]) -> Result<()> {
     check_rules(template).map(|_| ())
 }
 
+/// Builds the tree of a template alone, without evaluating anything.
+pub fn template_tree(template: &[TemplateStmt]) -> Result<Tree<'_>> {
+    let defs = Definitions::of_template(template)?;
+    build(&collect(template, &defs)?, None, &mut Vec::new())
+}
+
 fn check_rules(template: &[TemplateStmt]) -> Result<(Definitions<'_>, Vec<Rule<'_>>)> {
     let defs = Definitions::of_template(template)?;
     let rules = collect(template, &defs)?;

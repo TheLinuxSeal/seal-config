@@ -90,8 +90,8 @@ format that it can already read.
 ## Editor support
 
 The [VS Code extension](editors/vscode/README.md) adds syntax highlighting and shows
-mistakes while you type. [Neovim, Helix and other editors](editors/README.md) can show
-them too, through the language server in `sealconf lsp`.
+mistakes, suggestions and descriptions while you type.
+[Neovim, Helix and other editors](editors/README.md) can show them too, through the language server in `sealconf lsp`.
 
 ## More
 

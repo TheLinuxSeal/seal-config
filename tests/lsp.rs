@@ -263,12 +263,70 @@ fn shows_causes() {
 }
 
 #[test]
+fn suggests_and_describes() {
+    let hover = json!({ "contentFormat": ["markdown", "plaintext"] });
+    let capabilities = json!({ "textDocument": { "hover": hover } });
+    let files = [("game.slcft", "obj o.[a, \"b c\"] = { u8 x = 1 in 0..3; }")];
+    let mut editor = Editor::start("suggest", &files, json!({ "capabilities": capabilities }));
+    editor.open("game.slcf", "// 😀\r\no.\r\n");
+    editor.mistakes("game.slcf");
+    let at = |editor: &Editor, file: &str, line: u32, character: u32| {
+        let position = json!({ "line": line, "character": character });
+        json!({ "textDocument": { "uri": editor.uri(file) }, "position": position })
+    };
+
+    let params = at(&editor, "game.slcf", 1, 2);
+    let found = editor.request("textDocument/completion", params)["result"].clone();
+    assert_eq!(found.as_array().unwrap().len(), 2);
+    assert_eq!(found[1]["label"], "b c");
+    assert_eq!(found[1]["insertText"], "\"b c\"");
+    assert_eq!(found[1]["detail"], "obj");
+
+    // The last good version of an open template is used while it has mistakes.
+    editor.open("game.slcft", "obj o.[a] = { u16 x; }");
+    editor.mistakes("game.slcf");
+    editor.mistakes("game.slcft");
+    editor.change("game.slcft", "obj o.[a] = { u16 x; } u8");
+    editor.mistakes("game.slcf");
+    editor.mistakes("game.slcft");
+    editor.change("game.slcf", "o.\"a\".x = 1;");
+    editor.mistakes("game.slcf");
+    let params = at(&editor, "game.slcf", 0, 6);
+    let found = editor.request("textDocument/hover", params)["result"].clone();
+    let text = "```sealconf\nu16 o.a.x\n```\n\nRequired: it has no default.";
+    assert_eq!(
+        found["contents"],
+        json!({ "kind": "markdown", "value": text })
+    );
+    assert_eq!(
+        found["range"]["start"],
+        json!({ "line": 0, "character": 6 })
+    );
+    assert_eq!(found["range"]["end"], json!({ "line": 0, "character": 7 }));
+
+    // Not a config, no such file, and no such line.
+    editor.open("game.slcfc", "o{}");
+    for (file, line) in [("game.slcfc", 0), ("none.slcf", 0), ("game.slcf", 9)] {
+        let params = at(&editor, file, line, 99);
+        assert_eq!(
+            editor.request("textDocument/hover", params.clone())["result"],
+            Value::Null
+        );
+        assert_eq!(
+            editor.request("textDocument/completion", params)["result"],
+            json!([])
+        );
+    }
+    editor.stop();
+}
+
+#[test]
 fn follows_the_protocol() {
     let mut editor = Editor::start("protocol", &[], json!({}));
     editor.send_raw("{");
     assert_eq!(editor.receive()["error"]["code"], -32700);
     assert_eq!(
-        editor.request("textDocument/hover", json!({}))["error"]["code"],
+        editor.request("textDocument/rename", json!({}))["error"]["code"],
         -32601
     );
     assert_eq!(

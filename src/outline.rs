@@ -1,0 +1,140 @@
+//! What a template declares, for editors to describe and suggest.
+
+use crate::assist::{Definition, definitions};
+use crate::ast::ValueType;
+use crate::lexer::{Tok, Token, lex};
+use crate::parser::parse_template;
+use crate::tree::{NodeKind, ROOT, Tree, template_tree};
+use crate::{Pos, Result};
+
+/// The fields and shared functions of a template.
+#[derive(Debug)]
+pub struct Outline {
+    pub(crate) root: Shape,
+    pub(crate) functions: Vec<Definition>,
+}
+
+/// A field, an object or a collection key.
+#[derive(Debug)]
+pub(crate) struct Shape {
+    /// Empty for the child of an open collection that stands for any other key.
+    pub name: String,
+    pub kind: ShapeKind,
+}
+
+#[derive(Debug)]
+pub(crate) enum ShapeKind {
+    Object {
+        children: Vec<Shape>,
+        collection: bool,
+    },
+    Value {
+        ty: ValueType,
+        /// As written in the template. `None` for a required field.
+        default: Option<String>,
+        range: Option<String>,
+    },
+}
+
+impl Outline {
+    /// Fails if the template has mistakes other than in its calculations.
+    pub fn new(template: &str) -> Result<Outline> {
+        let tokens = lex(template)?;
+        let ast = parse_template(template)?;
+        let source = Source::new(template, &tokens);
+        let mut functions = definitions(&source, true);
+        functions.retain(|function| function.is_function && !function.local);
+        Ok(Outline {
+            root: shape(&template_tree(&ast)?, ROOT, &source),
+            functions,
+        })
+    }
+}
+
+fn shape(tree: &Tree, id: usize, source: &Source) -> Shape {
+    let node = &tree.nodes[id];
+    let kind = match &node.kind {
+        NodeKind::Object {
+            children,
+            collection,
+        } => ShapeKind::Object {
+            children: children.iter().map(|&id| shape(tree, id, source)).collect(),
+            collection: *collection,
+        },
+        NodeKind::Value { ty, range, value } => ShapeKind::Value {
+            ty: *ty,
+            default: value.map(|(_, expr)| source.expression(expr.pos)),
+            range: range
+                .as_ref()
+                .and_then(|(min, max)| Some(format!("{}..{}", min.data(*ty)?, max.data(*ty)?))),
+        },
+        // Only a config can cause this, and there is none.
+        NodeKind::Broken => ShapeKind::Object {
+            children: Vec::new(),
+            collection: false,
+        },
+    };
+    Shape {
+        name: node.name.to_string(),
+        kind,
+    }
+}
+
+/// A file's text with its tokens.
+pub(crate) struct Source<'a> {
+    text: &'a str,
+    /// Where each line starts, in bytes.
+    lines: Vec<usize>,
+    pub tokens: &'a [Token],
+}
+
+impl<'a> Source<'a> {
+    pub fn new(text: &'a str, tokens: &'a [Token]) -> Self {
+        let starts = text.match_indices('\n').map(|(index, _)| index + 1);
+        Source {
+            text,
+            lines: std::iter::once(0).chain(starts).collect(),
+            tokens,
+        }
+    }
+
+    /// The byte at a position, or the end of the text.
+    pub fn offset(&self, pos: Pos) -> usize {
+        let Some(&start) = self.lines.get(pos.line - 1) else {
+            return self.text.len();
+        };
+        let mut characters = self.text[start..].char_indices();
+        let found = characters.nth(pos.col - 1);
+        found.map_or(self.text.len(), |(index, _)| start + index)
+    }
+
+    /// The text of some tokens, with everything between them.
+    pub fn slice(&self, tokens: &[Token]) -> String {
+        match (tokens.first(), tokens.last()) {
+            (Some(first), Some(last)) => {
+                self.text[self.offset(first.pos)..self.offset(last.end)].to_string()
+            }
+            _ => String::new(),
+        }
+    }
+
+    /// The text of the value that contains a position. Values never contain the
+    /// tokens around them, so this also finds parentheses at the start.
+    fn expression(&self, pos: Pos) -> String {
+        let inside = self.tokens.partition_point(|token| token.pos < pos);
+        let before = self.tokens[..inside].iter().rposition(|t| t.tok == Tok::Eq);
+        let start = before.map_or(0, |index| index + 1);
+        self.slice(until_value_end(&self.tokens[start..]))
+    }
+}
+
+/// The tokens up to the end of a value.
+pub(crate) fn until_value_end(tokens: &[Token]) -> &[Token] {
+    let ends = |token: &Token| match &token.tok {
+        Tok::Semi | Tok::LBrace | Tok::RBrace | Tok::Eof => true,
+        Tok::Ident(name) => name == "in",
+        _ => false,
+    };
+    let end = tokens.iter().position(ends).unwrap_or(tokens.len());
+    &tokens[..end]
+}

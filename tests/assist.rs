@@ -1,0 +1,233 @@
+//! Suggestions and descriptions. In these files, `|` marks the cursor.
+
+use sealconf::{Outline, Pos, describe, suggest};
+
+const TEMPLATE: &str = r#"
+local string prefix = "Profile ";
+local u8 secret(u8 x) { return x; }
+string label(string name, u8 n) { return prefix + name; }
+u32 memory;
+obj profiles.[small, large, *] = {
+    string name = (prefix) + $key;
+    u8 distance;
+    u8 level = 0 in 0..3;
+    bool on = true;
+}
+profiles.large.level = 2;
+obj video = { f32 scale = 0.5 in 0.5..2; obj size = { u16 w = 1; u16 h = w * 2; } }
+u8 volume.[music, "sound effects"] = 50;
+"#;
+
+fn split(marked: &str) -> (String, Pos) {
+    let (before, after) = marked.split_once('|').unwrap();
+    let line = before.matches('\n').count() + 1;
+    let col = before.rsplit('\n').next().unwrap().chars().count() + 1;
+    (format!("{before}{after}"), Pos { line, col })
+}
+
+fn names(marked: &str, is_template: bool) -> String {
+    let (text, pos) = split(marked);
+    let outline = Outline::new(TEMPLATE).unwrap();
+    let found = suggest(&text, pos, is_template, Some(&outline));
+    let names: Vec<String> = found.into_iter().map(|s| s.text).collect();
+    names.join(" ")
+}
+
+#[track_caller]
+fn config(marked: &str, expected: &str) {
+    assert_eq!(names(marked, false), expected, "{marked}");
+}
+
+fn hover(marked: &str, is_template: bool) -> Option<String> {
+    let (text, pos) = split(marked);
+    let outline = Outline::new(TEMPLATE).unwrap();
+    let found = describe(&text, pos, is_template, Some(&outline))?;
+    let note = found
+        .note
+        .map_or(String::new(), |note| format!(" // {note}"));
+    Some(found.code + &note)
+}
+
+const ROOT: &str = "memory profiles video volume local";
+const PROFILE: &str = "name distance level on";
+
+#[test]
+fn suggests_keys() {
+    config("|", ROOT);
+    config("mem|", ROOT);
+    config("memory = 1;\n|\nvideo.scale = 1;", ROOT);
+    config("profiles.|", "small large");
+    config("profiles.sm|", "small large");
+    config("profiles.small.|", PROFILE);
+    config("profiles.\"any other\".di|", PROFILE);
+    config("profiles.small = { | }", PROFILE);
+    config("profiles = { small { level = 1; } large { le|", PROFILE);
+    config("profiles.[|", "small large");
+    config("profiles.[small, |]", "large");
+    config("profiles.[small, large].|", PROFILE);
+    config("volume.|", "music \"sound effects\"");
+    config("video.size.|", "w h");
+    config("video { size { w = 1 } | }", "scale size");
+    config("} |", "");
+    // Nothing fits here.
+    config("profiles |", "");
+    config("video.[|", "");
+    config("memory.|", "");
+    config("nothing.here.|", "");
+    config("// profiles.|", "");
+    config("memory = 1; // |", "");
+    config("profiles.\"|", "");
+}
+
+#[test]
+fn suggests_values() {
+    let fields = "memory profiles video volume";
+    config("memory = |", &format!("label {fields}"));
+    config("memory = 1 + mem|", &format!("label {fields}"));
+    config("memory = 1 |", "");
+    config("memory = 1|", "");
+    config("memory = 1.|", "");
+    config("memory = \"|", "");
+    config("memory = video.|", "scale size");
+    config("memory = video.size.|", "w h");
+    config(
+        "video.size.w = |",
+        &format!("label w h scale size {fields}"),
+    );
+    config("video.size.w = size.|", "w h");
+    config(
+        "local u8 mine = 1; profiles.small.on = |; local u8 f(u8 x) { return x; }",
+        &format!("true false mine f label {PROFILE} {fields} $key"),
+    );
+    config(
+        "local u8 f(u8 x, string[] y) { u8 z = x; return |",
+        &format!("true false x y z f label {fields}"),
+    );
+    config("local u8 f(u8 x) { |", &format!("return {TYPES}"));
+    config("local |", TYPES);
+    config("local u8 |", "");
+    config("memory = label(\"a\", |)", &format!("label {fields}"));
+}
+
+const TYPES: &str = "u8 u16 u32 u64 i8 i16 i32 i64 f32 f64 bool string";
+
+#[test]
+fn suggests_in_templates() {
+    let fields = "memory profiles video volume";
+    assert_eq!(names("|", true), format!("{fields} local obj {TYPES}"));
+    assert_eq!(names("u8 |", true), "");
+    assert_eq!(names("u8 video.|", true), "scale size");
+    assert_eq!(names("profiles.[*].|", true), PROFILE);
+    assert_eq!(names("memory = 1 in |", true), "");
+    assert_eq!(names("memory = 1 in 0..|", true), "");
+    assert_eq!(
+        names("local u8 a = 1; u8 f(u8 b) { return b; } memory = |", true),
+        format!("a f label {fields}")
+    );
+}
+
+#[test]
+fn describes_names() {
+    let config = |marked| hover(marked, false);
+    let some = |text: &str| Some(text.to_string());
+    assert_eq!(
+        config("mem|ory = 1;"),
+        some("u32 memory // Required: it has no default.")
+    );
+    assert_eq!(config("|video.scale = 1;"), some("obj video"));
+    assert_eq!(
+        config("video.scale| = 1;"),
+        some("f32 video.scale = 0.5 in 0.5..2.0")
+    );
+    assert_eq!(
+        config("pro|files.small {}"),
+        some("obj profiles.[small, large, *]")
+    );
+    assert_eq!(
+        config("profiles { \"my own\" { na|me = \"\"; } }"),
+        some("string profiles.\"my own\".name = (prefix) + $key")
+    );
+    assert_eq!(
+        config("profiles.large.lev|el = 1;"),
+        some("u8 profiles.large.level = 2 in 0..3")
+    );
+    assert_eq!(
+        config("profiles.[small, large].lev|el = 1;"),
+        some("u8 profiles.[small, large].level // The default depends on the key.")
+    );
+    assert_eq!(
+        config("volume.\"sound eff|ects\" = 1;"),
+        some("u8 volume.\"sound effects\" = 50")
+    );
+    assert_eq!(
+        config("memory = video.size.|h;"),
+        some("u16 video.size.h = w * 2")
+    );
+    assert_eq!(
+        config("video.size.w = sc|ale;"),
+        some("f32 scale = 0.5 in 0.5..2.0")
+    );
+    assert_eq!(
+        config("memory = la|bel(\"a\", 1);"),
+        some("string label(string name, u8 n)")
+    );
+    assert_eq!(
+        config("memory = my|ne; local u8 myne = (1 + 2) * 3;"),
+        some("local u8 myne = (1 + 2) * 3")
+    );
+    assert_eq!(
+        config("local u8 f(u8 abc) { return a|bc; }"),
+        some("u8 abc")
+    );
+    // Later mistakes do not matter.
+    assert_eq!(config("vid|eo = 1; \"unclosed"), some("obj video"));
+
+    for nothing in [
+        "memory |= 1;",
+        "memory = \"video|\";",
+        "unknown| = 1;",
+        "memory = secret|(1);",
+        "memory = pre|fix;",
+        "memory = tr|ue;",
+        "loc|al u8 a = 1;",
+        "// mem|ory",
+        "|",
+    ] {
+        assert_eq!(config(nothing), None, "{nothing}");
+    }
+    assert_eq!(
+        hover("u8 profiles.[*].lev|el = 0;", true),
+        some("u8 profiles.[*].level // The default depends on the key.")
+    );
+    assert_eq!(
+        hover("u8 ar|ea(u8 w) { return w; }", true),
+        some("u8 area(u8 w)")
+    );
+}
+
+/// Editors ask at any point of any file, so nothing may panic.
+#[test]
+fn survives_every_position() {
+    let config = "profiles.[small, \"é😀\"] = { name = label(\"\\n\", 1) + $key; }\r\n\
+                  local u8[] f(u8 x, u8[] y) { u8 z = [1, x]; return z.a.b; } } { ( [ a.. in 1..2 \"";
+    let outline = Outline::new(TEMPLATE).unwrap();
+    for text in [TEMPLATE, config] {
+        for start in text.char_indices().map(|(index, _)| index).step_by(3) {
+            let text = &text[start..];
+            for (line, content) in text.split('\n').enumerate().take(2) {
+                for col in 1..=content.chars().count() + 2 {
+                    let pos = Pos {
+                        line: line + 1,
+                        col,
+                    };
+                    for is_template in [false, true] {
+                        for outline in [None, Some(&outline)] {
+                            suggest(text, pos, is_template, outline);
+                            describe(text, pos, is_template, outline);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

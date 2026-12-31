@@ -2,7 +2,8 @@
 
 `sealconf lsp` is a language server: any editor that supports the
 [Language Server Protocol](https://microsoft.github.io/language-server-protocol/)
-can use it to show mistakes while you type. [Install `sealconf`](../README.md#install)
+can use it to show mistakes while you type, suggest names, and describe the field
+under the cursor. [Install `sealconf`](../README.md#install)
 first.
 
 A config is checked against the template with the same name in the same folder:
