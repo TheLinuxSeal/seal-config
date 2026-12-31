@@ -1,0 +1,104 @@
+name: Test
+
+on:
+  push:
+    paths-ignore: ["**.md"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A new push replaces a run that is still going.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      # The oldest versions that the readers support. GitHub has no Python 3.9 for
+      # its newest Ubuntu, so Linux tests the newest Python instead.
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 11
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ runner.os == 'Linux' && '3.x' || '3.9' }}
+
+      - name: Rust style
+        if: runner.os == 'Linux'
+        run: |
+          cargo fmt --all --check
+          cargo clippy --locked --workspace --all-targets -- -D warnings
+
+      - name: Compiler and Rust reader
+        run: cargo test --locked --workspace
+
+      # Every reader must also load what the compiler writes today. If one reader
+      # fails, the others are still tested.
+      - name: Compile the test configs
+        id: compile
+        run: |
+          cargo build --locked
+          mkdir target/compiled
+          for dir in tests/cases/check/ok/*/; do
+            name=$(basename "$dir")
+            target/debug/sealconf build "$dir/template.slcft" "$dir/config.slcf" -o "target/compiled/$name.slcfc"
+          done
+
+      - name: Java reader
+        if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
+        run: readers/java/test.sh target/compiled/*.slcfc
+
+      - name: Python reader
+        if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
+        run: python -W error readers/python/test_shared.py target/compiled/*.slcfc
+
+      - name: C reader
+        if: ${{ !cancelled() && steps.compile.outcome == 'success' && runner.os != 'Windows' }}
+        run: readers/c/test.sh target/compiled/*.slcfc
+
+      - name: C++ reader
+        if: ${{ !cancelled() && steps.compile.outcome == 'success' && runner.os != 'Windows' }}
+        run: readers/cpp/test.sh target/compiled/*.slcfc
+
+      - name: C and C++ readers with Clang, and for 32 bits
+        if: ${{ !cancelled() && steps.compile.outcome == 'success' && runner.os == 'Linux' }}
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy gcc-multilib g++-multilib
+          CC=clang readers/c/test.sh target/compiled/*.slcfc
+          CC=clang CXX=clang++ STD=c++20 readers/cpp/test.sh target/compiled/*.slcfc
+          CC="gcc -m32" readers/c/test.sh target/compiled/*.slcfc
+          CC="gcc -m32" CXX="g++ -m32" readers/cpp/test.sh target/compiled/*.slcfc
+
+      - name: Build the C and C++ readers with Visual C++
+        if: ${{ !cancelled() && steps.compile.outcome == 'success' && runner.os == 'Windows' }}
+        shell: cmd
+        run: |
+          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
+          mkdir target\msvc
+          set FLAGS=/nologo /W3 /WX /utf-8 /D_CRT_SECURE_NO_WARNINGS /Ireaders\c /Fotarget\msvc\
+          cl %FLAGS% /std:c11 /Fe:target\msvc\c.exe readers\c\sealconf.c readers\c\test_shared.c || exit /b 1
+          cl %FLAGS% /EHsc /Fe:target\msvc\cpp.exe readers\cpp\test_shared.cpp target\msvc\sealconf.obj || exit /b 1
+
+      - name: C and C++ readers with Visual C++
+        if: ${{ !cancelled() && steps.compile.outcome == 'success' && runner.os == 'Windows' }}
+        run: |
+          for reader in c cpp; do
+            target/msvc/$reader.exe invalid readers/tests/invalid/*.slcfc \
+              valid readers/tests/valid/*.slcfc load target/compiled/*.slcfc
+          done
