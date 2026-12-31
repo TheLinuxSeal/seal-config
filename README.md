@@ -89,7 +89,9 @@ format that it can already read.
 
 ## Editor support
 
-[editors/vscode](editors/vscode/README.md) adds syntax highlighting to VS Code.
+The [VS Code extension](editors/vscode/README.md) adds syntax highlighting and shows
+mistakes while you type. [Neovim, Helix and other editors](editors/README.md) can show
+them too, through the language server in `sealconf lsp`.
 
 ## More
 

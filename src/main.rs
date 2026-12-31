@@ -1,3 +1,5 @@
+mod lsp;
+
 use sealconf::{Diagnostic, Error, Format, Node, Source};
 use std::ffi::OsString;
 use std::io::Write;
@@ -12,7 +14,9 @@ Usage:
   sealconf check <TEMPLATE> [CONFIG]
       Checks a template, or a config against its template.
   sealconf parse [--ast] <template|config> <FILE>
-      Checks only a file's syntax. --ast also prints its syntax tree.";
+      Checks only a file's syntax. --ast also prints its syntax tree.
+  sealconf lsp
+      Runs a language server, for editors.";
 
 /// Errors printed before the rest are only counted.
 const MAX_SHOWN: usize = 20;
@@ -50,6 +54,9 @@ fn parse_args(args: impl Iterator<Item = OsString>) -> Option<Args> {
 fn main() -> ExitCode {
     if std::env::args_os().any(|arg| arg == "--help" || arg == "-h") {
         return print(&format!("{USAGE}\n"));
+    }
+    if std::env::args_os().skip(1).eq(["lsp"]) {
+        return lsp::serve();
     }
     let result = parse_args(std::env::args_os().skip(1)).and_then(|args| run(&args));
     match result {

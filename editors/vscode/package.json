@@ -1,7 +1,7 @@
 {
   "name": "seal-config",
   "displayName": "Seal Config",
-  "description": "Syntax highlighting for Seal Config templates, configs and compiled files",
+  "description": "Highlighting and error checking for Seal Config",
   "version": "0.1.0",
   "publisher": "TheLinuxSeal",
   "license": "MIT",
@@ -10,10 +10,34 @@
     "url": "https://github.com/TheLinuxSeal/seal-config.git",
     "directory": "editors/vscode"
   },
-  "engines": { "vscode": "^1.75.0" },
+  "engines": { "vscode": "^1.91.0" },
   "categories": ["Programming Languages"],
   "keywords": ["sealconf", "slcf", "slcft", "slcfc", "config"],
+  "main": "./extension.js",
+  "dependencies": {
+    "vscode-languageclient": "^12.0.0"
+  },
+  "capabilities": {
+    "untrustedWorkspaces": { "supported": true }
+  },
   "contributes": {
+    "configuration": {
+      "title": "Seal Config",
+      "properties": {
+        "sealconf.path": {
+          "type": "string",
+          "default": "sealconf",
+          "scope": "machine",
+          "description": "The sealconf program that finds mistakes: its name, or its full path if it is not in PATH."
+        },
+        "sealconf.template": {
+          "type": "string",
+          "default": "",
+          "scope": "window",
+          "description": "The template for configs that have no template with the same name in the same folder. Relative paths start at the opened folder."
+        }
+      }
+    },
     "languages": [
       {
         "id": "sealconf",
