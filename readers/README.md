@@ -101,8 +101,35 @@ quoted keys are separate: release those with `free`. Error messages are cut at
 
 Test it with `readers/c/test.sh`.
 
+## C++
+
+Copy `cpp/sealconf.hpp`, `c/sealconf.h` and `c/sealconf.c` into your project. The
+C++ part needs C++11; compile `sealconf.c` as C.
+
+```cpp
+#include "sealconf.hpp"
+
+using sealconfig::Config;
+
+Config config = Config::load("game.slcfc");
+auto memory = config.get<std::uint32_t>("max_mem_mb");
+auto name = config.get<std::string>("profiles.small.name");
+
+Config profiles = config.object("profiles");
+for (const std::string &key : profiles.keys()) {
+    Config profile = profiles.object(sealconfig::quote_key(key));
+    std::cout << key << ": " << profile.get<int>("render_distance") << "\n";
+}
+```
+
+`get` also reads lists, as in `get<std::vector<float>>("sizes")`. Failures throw
+`sealconfig::Error`. Memory is freed automatically, and an object stays valid even
+after the config it came from is gone.
+
+Test it with `readers/cpp/test.sh`.
+
 ## Checking for changes
 
 A compiled file's header holds a hash of the template and config it was made
-from. `source_hash` (Rust and Python), `Config.sourceHash` (Java) and
+from. `source_hash` (Rust, Python and C++), `Config.sourceHash` (Java) and
 `sealconf_source_hash` (C) return it.
