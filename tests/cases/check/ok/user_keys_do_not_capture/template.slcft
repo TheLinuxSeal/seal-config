@@ -1,0 +1,3 @@
+u8 size = 5;
+u8 q.[*];
+obj p.[*] { u8 v = size; }

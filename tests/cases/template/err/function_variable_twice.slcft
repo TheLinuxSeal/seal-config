@@ -1,0 +1,5 @@
+u8 f(u8 x) {
+    u8 y = 1;
+    u8 x = 2;
+    return x;
+}

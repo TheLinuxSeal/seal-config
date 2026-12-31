@@ -1,0 +1,2 @@
+u8 f() { u8 inside = 1; return inside; }
+u8 a = inside;

@@ -1,0 +1,4 @@
+u8 a = 1;
+local u8 twice = a * 2;
+u8 b = twice;
+u8 c = twice;

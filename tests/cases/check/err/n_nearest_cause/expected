@@ -1,0 +1,2 @@
+template:3:10: division by zero
+  note: config:2:5: `b` is set to 0 here

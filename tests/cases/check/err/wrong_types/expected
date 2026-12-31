@@ -1,0 +1,7 @@
+config:1:5: `a`: expected `u8`, found a string
+config:1:14: `b`: expected `string`, found a number
+config:1:21: `c`: expected `bool`, found a string
+config:1:33: `d`: expected `u8[]`, found a single value
+config:1:40: `e`: expected `u8`, found a list
+config:1:49: `f`: 1e300 does not fit in `f32`
+config:1:60: `g`: expected `u8`, found a float

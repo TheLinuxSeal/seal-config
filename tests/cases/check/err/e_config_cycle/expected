@@ -1,0 +1,2 @@
+template:2:8: `a` depends on itself
+  note: config:1:5: `a` is set here

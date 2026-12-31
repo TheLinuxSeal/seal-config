@@ -1,0 +1,4 @@
+local u32 base = 16;
+local u32 twice(u32 x) { return x * 2; }
+a = twice(base) + 1;
+b = [f(), g(1, "x")];

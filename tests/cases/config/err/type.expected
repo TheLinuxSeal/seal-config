@@ -1,0 +1,1 @@
+1:1: `u8` is not allowed here in a config; declare fields in the template, or write `local` first for a local variable or function

@@ -1,0 +1,4 @@
+obj a = { u8 x = 1 };
+obj b { u8 x }
+a { x = 2 }
+u8 z

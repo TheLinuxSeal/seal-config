@@ -1,0 +1,3 @@
+obj a {
+    local u8 x = 1;
+}

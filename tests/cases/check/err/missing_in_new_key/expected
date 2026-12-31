@@ -1,0 +1,1 @@
+config:2:3: new key "aa" in `p` is missing required field `x`

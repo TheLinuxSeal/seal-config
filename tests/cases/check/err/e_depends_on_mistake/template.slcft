@@ -1,0 +1,1 @@
+u8 a; u8 b = a; obj o { u8 x = 1; } u8 c = o.x;

@@ -1,0 +1,2 @@
+u8 top;
+obj p.[a, b] { u8 x; }

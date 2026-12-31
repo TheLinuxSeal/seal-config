@@ -1,0 +1,6 @@
+u8 b = 1;
+u8 f() {
+    u8 a = b;
+    u8 b = 2;
+    return a;
+}

@@ -1,0 +1,2 @@
+local u8 f() { return 1; }
+u8 a;

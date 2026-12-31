@@ -1,0 +1,6 @@
+local u8 x = "x";
+local u8 f() { return y; }
+a = x;
+b = f();
+c = [1, [2]];
+local u8 unused = 256;

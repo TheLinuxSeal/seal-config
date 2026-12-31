@@ -1,0 +1,6 @@
+local u8 base = 16;
+local u8 double(u8 n) { return n * 2; }
+p.a.x = base;
+p.b.x = double(p.a.x);
+p.[a, b].name = "N " + $key;
+plain = p.b.x + 1;

@@ -1,0 +1,4 @@
+u8 one() { return 1; }
+string label(string a, u8[] b) { return a; }
+local f32 half(f32 x) { return x / 2; }
+u8 one = one();

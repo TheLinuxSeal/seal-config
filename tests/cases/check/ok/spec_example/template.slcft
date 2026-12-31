@@ -1,0 +1,14 @@
+local string profile_prefix = "Profile ";
+
+u32 max_mem_mb;
+
+obj profiles.[small, medium, max, *] = {
+    string name = profile_prefix + $key;
+    u8 render_distance;
+    u8 graphics_level = 0 in 0..3;
+}
+
+profiles.small.name  = profile_prefix + "Small";
+profiles.medium.name = profile_prefix + "Medium";
+profiles.max.name    = profile_prefix + "Max";
+profiles.[medium, max].graphics_level = 2;

@@ -1,0 +1,2 @@
+profiles.[small, medium].name = "A Profile";
+profiles.[small, "My Profile"] = { render_distance = 16; }

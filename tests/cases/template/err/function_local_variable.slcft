@@ -1,0 +1,4 @@
+u8 f() {
+    local u8 x = 1;
+    return x;
+}

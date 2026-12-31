@@ -1,0 +1,2 @@
+obj p.[a, b] { u8 x; }
+obj p.[a, b, c];

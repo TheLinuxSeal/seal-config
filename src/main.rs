@@ -1,0 +1,191 @@
+use sealconf::{Diagnostic, Error, Node, Source};
+use std::ffi::OsString;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+const USAGE: &str = "\
+Usage:
+  sealconf build <TEMPLATE> <CONFIG> [-f <FORMAT>] [-o <FILE>]
+      Compiles a config. FORMAT is `compiled` (the default) or `json`.
+      Prints the result unless -o is given.
+  sealconf check <TEMPLATE> [CONFIG]
+      Checks a template, or a config against its template.
+  sealconf parse [--ast] <template|config> <FILE>
+      Checks only a file's syntax. --ast also prints its syntax tree.";
+
+/// Errors printed before the rest are only counted.
+const MAX_SHOWN: usize = 20;
+
+#[derive(Default)]
+struct Args {
+    positional: Vec<OsString>,
+    ast: bool,
+    format: Option<OsString>,
+    output: Option<PathBuf>,
+}
+
+/// Returns `None` if an option is unknown, repeated or has no value.
+fn parse_args(args: impl Iterator<Item = OsString>) -> Option<Args> {
+    let mut parsed = Args::default();
+    let mut args = args;
+    while let Some(arg) = args.next() {
+        let repeated = match arg.to_str() {
+            Some("--ast") => std::mem::replace(&mut parsed.ast, true),
+            Some("-f" | "--format") => parsed.format.replace(args.next()?).is_some(),
+            Some("-o" | "--output") => parsed.output.replace(args.next()?.into()).is_some(),
+            Some(option) if option.starts_with('-') => return None,
+            _ => {
+                parsed.positional.push(arg);
+                false
+            }
+        };
+        if repeated {
+            return None;
+        }
+    }
+    Some(parsed)
+}
+
+fn main() -> ExitCode {
+    if std::env::args_os().any(|arg| arg == "--help" || arg == "-h") {
+        return print(&format!("{USAGE}\n"));
+    }
+    let result = parse_args(std::env::args_os().skip(1)).and_then(|args| run(&args));
+    match result {
+        None => {
+            eprintln!("{USAGE}");
+            ExitCode::from(2)
+        }
+        Some(Ok(output)) => print(&output),
+        Some(Err(errors)) => {
+            for error in errors.iter().take(MAX_SHOWN) {
+                eprintln!("{error}");
+            }
+            if errors.len() > MAX_SHOWN {
+                eprintln!("... and {} more errors", errors.len() - MAX_SHOWN);
+            }
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Text to print on success, or a list of error messages.
+type Outcome = Result<String, Vec<String>>;
+
+/// Runs a command. Returns `None` if the arguments make no sense.
+fn run(args: &Args) -> Option<Outcome> {
+    let (command, files) = args.positional.split_first()?;
+    let files: Vec<&Path> = files.iter().map(Path::new).collect();
+    let builds = args.format.is_some() || args.output.is_some();
+    match (command.to_str()?, files.as_slice()) {
+        ("build", [template, config]) if !args.ast => {
+            let json = match args.format.as_ref().map(|format| format.to_str()) {
+                None | Some(Some("compiled")) => false,
+                Some(Some("json")) => true,
+                Some(_) => return None,
+            };
+            Some(build(template, config, json, args.output.as_deref()))
+        }
+        ("check", [template]) if !args.ast && !builds => Some(check_template(template)),
+        ("check", [template, config]) if !args.ast && !builds => {
+            let ok = |_| format!("{}: OK\n", config.display());
+            Some(load(template, config).map(ok))
+        }
+        ("parse", [kind, file]) if !builds => match kind.to_str() {
+            Some("template") => Some(parse(file, true, args.ast)),
+            Some("config") => Some(parse(file, false, args.ast)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn read(file: &Path) -> Result<String, Vec<String>> {
+    let bytes = std::fs::read(file).map_err(|e| vec![format!("{}: {e}", file.display())])?;
+    let text = sealconf::decode(&bytes).map_err(|e| located(file, &e))?;
+    Ok(text.to_string())
+}
+
+fn located(file: &Path, error: &Error) -> Vec<String> {
+    vec![format!("{}:{error}", file.display())]
+}
+
+fn parse(file: &Path, is_template: bool, show_ast: bool) -> Outcome {
+    let src = read(file)?;
+    let ast = if is_template {
+        sealconf::parse_template(&src).map(|ast| format!("{ast:#?}\n"))
+    } else {
+        sealconf::parse_config(&src).map(|ast| format!("{ast:#?}\n"))
+    }
+    .map_err(|e| located(file, &e))?;
+    if show_ast {
+        return Ok(ast);
+    }
+    Ok(format!("{}: syntax OK\n", file.display()))
+}
+
+fn check_template(template: &Path) -> Outcome {
+    sealconf::parse_template(&read(template)?)
+        .and_then(|ast| sealconf::check_template(&ast))
+        .map_err(|e| located(template, &e))?;
+    Ok(format!("{}: OK\n", template.display()))
+}
+
+struct Loaded {
+    root: Node,
+    template: String,
+    config: String,
+}
+
+fn load(template_file: &Path, config_file: &Path) -> Result<Loaded, Vec<String>> {
+    let (template, config) = (read(template_file)?, read(config_file)?);
+    let show = |diagnostic: &Diagnostic| {
+        let file = match diagnostic.source {
+            Source::Template => template_file,
+            Source::Config => config_file,
+        };
+        let mut text = format!("{}:{}", file.display(), diagnostic.error);
+        for note in &diagnostic.notes {
+            text += &format!("\n  note: {}:{note}", config_file.display());
+        }
+        text
+    };
+    let root = sealconf::load(&template, &config)
+        .map_err(|errors| errors.iter().map(show).collect::<Vec<_>>())?;
+    Ok(Loaded {
+        root,
+        template,
+        config,
+    })
+}
+
+fn build(template: &Path, config: &Path, json: bool, output: Option<&Path>) -> Outcome {
+    let loaded = load(template, config)?;
+    let text = if json {
+        let export = sealconf::to_json(&loaded.root);
+        for warning in &export.warnings {
+            eprintln!("warning: {warning}");
+        }
+        export.text
+    } else {
+        sealconf::to_compiled(&loaded.root, &loaded.template, &loaded.config)
+    };
+    let Some(output) = output else {
+        return Ok(text);
+    };
+    std::fs::write(output, text).map_err(|e| vec![format!("{}: {e}", output.display())])?;
+    Ok(format!("wrote {}\n", output.display()))
+}
+
+/// Unlike `print!`, a closed pipe is a failure instead of a panic.
+fn print(text: &str) -> ExitCode {
+    let mut stdout = std::io::stdout();
+    match stdout
+        .write_all(text.as_bytes())
+        .and_then(|()| stdout.flush())
+    {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(_) => ExitCode::FAILURE,
+    }
+}

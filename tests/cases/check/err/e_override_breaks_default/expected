@@ -1,0 +1,2 @@
+template:2:8: `b`: 400 does not fit in `u8` (0 to 255)
+  note: config:1:5: `a` is set to 200 here

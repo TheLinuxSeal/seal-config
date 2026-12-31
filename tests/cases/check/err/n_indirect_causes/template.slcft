@@ -1,0 +1,7 @@
+u8 a = 1;
+u8 b = 1;
+u8 unrelated = 1;
+u8 middle = a;
+local u16 half = middle * 100;
+u8 scaled(u16 n) { return n * b; }
+u8 result = scaled(half);

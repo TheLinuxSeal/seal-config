@@ -1,0 +1,1 @@
+template:3:10: `p.b` exists only if a config adds it, so a template cannot refer to it

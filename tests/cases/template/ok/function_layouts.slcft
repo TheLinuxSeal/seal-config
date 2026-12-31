@@ -1,0 +1,5 @@
+u8 a() { return 1 }
+u8 b() {
+    return 2;
+};
+u8 c(){return 3}u8 d = c();

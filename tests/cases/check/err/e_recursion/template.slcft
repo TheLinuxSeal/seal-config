@@ -1,0 +1,2 @@
+u8 f(u8 x) { return g(x); }
+u8 g(u8 x) { return f(x); }

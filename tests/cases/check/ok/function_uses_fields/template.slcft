@@ -1,0 +1,4 @@
+u8 scale = 2;
+u8 scaled(u8 n) { return n * scale; }
+u8 a = scaled(4);
+u8 b;

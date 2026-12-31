@@ -1,0 +1,2 @@
+obj p.[*] { u8 x; }
+u32 p.count;

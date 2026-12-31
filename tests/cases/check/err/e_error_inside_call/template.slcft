@@ -1,0 +1,2 @@
+u8 f(u8 x) { return x * 2; }
+u8 a;

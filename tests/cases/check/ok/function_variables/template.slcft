@@ -1,0 +1,8 @@
+u32 pad = 2;
+u32 area(u32 width, u32 height) {
+    u32 padded = width + pad;
+    u32 total = padded * height;
+    return total;
+}
+u32 a = area(3, 4);
+string b;

@@ -1,0 +1,3 @@
+config:1:5: `a`: 256 does not fit in `u8` (0 to 255)
+config:1:14: `b`: -129 does not fit in `i8` (-128 to 127)
+config:1:28: `c`: -1 does not fit in `u8` (0 to 255)

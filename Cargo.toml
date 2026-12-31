@@ -1,0 +1,12 @@
+[package]
+name = "sealconf"
+version = "0.1.0"
+edition = "2024"
+description = "Parser and compiler for Seal Config"
+publish = false
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dependencies]
+sha2 = "0.11.3"

@@ -1,0 +1,2 @@
+//sealconf 1 <hash>
+max_mem_mb=2048;profiles{small{name="Profile Small";render_distance=16;graphics_level=0}medium{name="Profile Medium";render_distance=32;graphics_level=2}max{name="Largest Render Distance Ever";render_distance=64;graphics_level=2}"My Profile"{name="Profile My Profile";render_distance=12;graphics_level=0}}

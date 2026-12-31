@@ -1,0 +1,4 @@
+local string f() { return "config"; }
+local string x = "config";
+local string y = "local";
+b = f() + x + y;

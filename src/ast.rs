@@ -1,0 +1,223 @@
+//! Syntax trees. These mirror the source; nothing is merged or evaluated yet.
+
+use crate::Pos;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scalar {
+    U8,
+    U16,
+    U32,
+    U64,
+    I8,
+    I16,
+    I32,
+    I64,
+    F32,
+    F64,
+    Bool,
+    String,
+}
+
+impl Scalar {
+    pub fn from_name(name: &str) -> Option<Scalar> {
+        Some(match name {
+            "u8" => Scalar::U8,
+            "u16" => Scalar::U16,
+            "u32" => Scalar::U32,
+            "u64" => Scalar::U64,
+            "i8" => Scalar::I8,
+            "i16" => Scalar::I16,
+            "i32" => Scalar::I32,
+            "i64" => Scalar::I64,
+            "f32" => Scalar::F32,
+            "f64" => Scalar::F64,
+            "bool" => Scalar::Bool,
+            "string" => Scalar::String,
+            _ => return None,
+        })
+    }
+}
+
+impl Scalar {
+    pub fn name(self) -> &'static str {
+        match self {
+            Scalar::U8 => "u8",
+            Scalar::U16 => "u16",
+            Scalar::U32 => "u32",
+            Scalar::U64 => "u64",
+            Scalar::I8 => "i8",
+            Scalar::I16 => "i16",
+            Scalar::I32 => "i32",
+            Scalar::I64 => "i64",
+            Scalar::F32 => "f32",
+            Scalar::F64 => "f64",
+            Scalar::Bool => "bool",
+            Scalar::String => "string",
+        }
+    }
+}
+
+/// A type other than `obj`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ValueType {
+    pub scalar: Scalar,
+    pub list: bool,
+}
+
+impl std::fmt::Display for ValueType {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(
+            f,
+            "{}{}",
+            self.scalar.name(),
+            if self.list { "[]" } else { "" }
+        )
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Key {
+    pub name: String,
+    pub pos: Pos,
+}
+
+/// `[a, b, *]`. In configs `star` is always false.
+#[derive(Debug, Clone, PartialEq)]
+pub struct KeyList {
+    pub keys: Vec<Key>,
+    pub star: bool,
+    pub pos: Pos,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Segment {
+    Key(Key),
+    List(KeyList),
+}
+
+/// Never empty, and the first segment is always a `Key`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Path {
+    pub segments: Vec<Segment>,
+    pub pos: Pos,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Number {
+    Int(i128),
+    Float(f64),
+}
+
+/// An inclusive range.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Range {
+    pub min: Number,
+    pub max: Number,
+    pub pos: Pos,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Expr {
+    pub kind: ExprKind,
+    pub pos: Pos,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ExprKind {
+    Number(Number),
+    String(String),
+    Bool(bool),
+    /// `$key`
+    CurrentKey,
+    Ref(Vec<Key>),
+    List(Vec<Expr>),
+    Call(Key, Vec<Expr>),
+    Neg(Box<Expr>),
+    /// Operators of equal precedence, applied left to right. Kept flat so that
+    /// a long chain cannot produce a deeply nested tree.
+    Chain(Box<Expr>, Vec<(Op, Expr)>),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BinaryOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Op {
+    pub kind: BinaryOp,
+    pub pos: Pos,
+}
+
+/// `local string x = "a";`
+#[derive(Debug, Clone, PartialEq)]
+pub struct Local {
+    pub ty: ValueType,
+    pub name: Key,
+    pub value: Expr,
+}
+
+/// `u8 double(u8 x) { return x * 2; }`
+#[derive(Debug, Clone, PartialEq)]
+pub struct Function {
+    /// Whether it is private to its file. Always true in configs.
+    pub local: bool,
+    pub ty: ValueType,
+    pub name: Key,
+    pub params: Vec<Param>,
+    /// Evaluated in order, before the body.
+    pub variables: Vec<Local>,
+    /// The returned expression.
+    pub body: Expr,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Param {
+    pub ty: ValueType,
+    pub name: Key,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct TemplateStmt {
+    pub kind: TemplateStmtKind,
+    pub pos: Pos,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum TemplateStmtKind {
+    Local(Local),
+    Function(Function),
+    /// `u8 a.b = 1 in 0..3;`
+    Field {
+        ty: ValueType,
+        path: Path,
+        default: Option<Expr>,
+        range: Option<Range>,
+    },
+    /// `obj a.b = { ... }`; the body is empty for `obj a.b;`
+    Object {
+        path: Path,
+        body: Vec<TemplateStmt>,
+    },
+    /// `a.b = 1;`
+    Assign {
+        path: Path,
+        value: Expr,
+    },
+    /// `a.b = { ... }`
+    Block {
+        path: Path,
+        body: Vec<TemplateStmt>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ConfigStmt {
+    Local(Local),
+    Function(Function),
+    Assign { path: Path, value: Expr },
+    Block { path: Path, body: Vec<ConfigStmt> },
+}

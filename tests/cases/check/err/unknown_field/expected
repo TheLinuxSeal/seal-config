@@ -1,0 +1,2 @@
+config:1:1: unknown field `c`
+config:2:3: unknown field `b.y`

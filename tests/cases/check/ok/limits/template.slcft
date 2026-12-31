@@ -1,0 +1,1 @@
+u8 a; i8 b; u64 c; i64 d; f32 e; f64 f; u8[] g; string[] h; f32 i in 0.0..0.1;

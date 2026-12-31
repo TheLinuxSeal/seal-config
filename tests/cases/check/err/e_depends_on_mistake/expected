@@ -1,0 +1,2 @@
+config:1:5: `a`: 256 does not fit in `u8` (0 to 255)
+config:2:1: `o` is an object, not a value

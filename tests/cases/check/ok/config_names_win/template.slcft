@@ -1,0 +1,5 @@
+string f() { return "template"; }
+local string x = "template";
+string a = f() + x;
+string b;
+string y = "field";

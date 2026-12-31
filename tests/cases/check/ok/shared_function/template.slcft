@@ -1,0 +1,6 @@
+local string prefix = "Profile ";
+string label(string s) { return prefix + s; }
+local u8 hidden() { return 1; }
+string a = label("A");
+string b;
+u8 c = hidden();

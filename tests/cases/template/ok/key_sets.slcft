@@ -1,0 +1,7 @@
+obj p.[a, b, c];
+obj q.[*];
+obj r.[a, "b c", *] { u8 x; }
+u8 volume.[music, effects] = 50;
+string p.[a, b].text = "";
+q.[*].x = 1;
+obj r.[*].binds.[jump, *] { string key; }
