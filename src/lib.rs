@@ -14,7 +14,9 @@ mod rules;
 mod tree;
 mod types;
 
-pub use assist::{Description, Suggestion, SuggestionKind, describe, suggest};
+pub use assist::{
+    Declaration, Description, Suggestion, SuggestionKind, declarations, describe, suggest,
+};
 pub use error::{Diagnostic, Error, Pos, Result, Source};
 pub use export::{Export, Format, export};
 pub use outline::Outline;

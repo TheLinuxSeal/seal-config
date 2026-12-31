@@ -39,6 +39,11 @@ pub struct TreeNode<'a> {
     pub parent: Option<usize>,
     /// Whether this is a collection key that the template does not list.
     pub optional: bool,
+    /// Where the template declares it.
+    pub pos: Pos,
+    /// Whether it has a declaration of its own there, unlike `video` in
+    /// `u8 video.fps;`.
+    pub explicit: bool,
     pub kind: NodeKind<'a>,
 }
 
@@ -66,6 +71,8 @@ impl<'a> Tree<'a> {
             name,
             parent,
             optional,
+            pos: Pos::START,
+            explicit: false,
             kind: NodeKind::Broken,
         });
         if let Some(parent) = parent {
@@ -418,6 +425,10 @@ impl<'a> Builder<'a, '_> {
             }
             let child = self.tree.add(name, Some(id), !listed.contains(name));
             self.child(child, matching, set, context)?;
+            let key = key_set.keys.iter().find(|key| key.name == name);
+            let node = &mut self.tree.nodes[child];
+            node.pos = key.map_or(key_set.pos, |key| key.pos);
+            node.explicit = true;
             nodes.push(child);
         }
         Ok(nodes)
@@ -456,6 +467,17 @@ impl<'a> Builder<'a, '_> {
         context: Context,
     ) -> Result<()> {
         self.path.push(self.tree.nodes[id].name);
+        let depth = self.path.len();
+        let own = |active: &&Active| active.rule.declares() && active.rule.path.len() == depth;
+        let own_rule = rules.iter().find(own);
+        let node = &mut self.tree.nodes[id];
+        node.explicit = own_rule.is_some();
+        if let Some(active) = own_rule.or(rules.iter().find(|active| active.rule.declares())) {
+            node.pos = match active.rule.path.get(depth - 1) {
+                Some(Step::Key(key)) => key.pos,
+                _ => active.rule.pos,
+            };
+        }
         self.tree.nodes[id].kind = self.node(id, rules, config, context)?;
         self.path.pop();
         Ok(())

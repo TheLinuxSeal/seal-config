@@ -1,0 +1,9 @@
+{
+    "servers": {
+        "sealconf": {
+            "command": ["sealconf", "lsp"],
+            "highlightingModeRegex": "^Seal Config$",
+            "url": "https://github.com/TheLinuxSeal/seal-config"
+        }
+    }
+}

@@ -1,0 +1,28 @@
+<idea-plugin>
+    <id>io.github.thelinuxseal.sealconf</id>
+    <name>Seal Config</name>
+    <vendor url="https://github.com/TheLinuxSeal/seal-config">TheLinuxSeal</vendor>
+    <description><![CDATA[
+        <p>Support for Seal Config templates (<code>.slcft</code>) and configs
+        (<code>.slcf</code>): highlighting, mistakes while you type, suggestions,
+        descriptions and go to definition.</p>
+        <p>Needs the <code>sealconf</code> program for everything except highlighting.</p>
+    ]]></description>
+
+    <depends>com.intellij.modules.platform</depends>
+    <depends>com.intellij.modules.lsp</depends>
+    <depends>org.jetbrains.plugins.textmate</depends>
+
+    <extensions defaultExtensionNs="com.intellij">
+        <platform.lsp.integrationProvider
+                implementation="io.github.thelinuxseal.sealconf.SealconfLsp"/>
+        <textmate.bundleProvider
+                implementation="io.github.thelinuxseal.sealconf.SealconfHighlighting"/>
+        <projectConfigurable
+                parentId="tools"
+                id="io.github.thelinuxseal.sealconf"
+                displayName="Seal Config"
+                instance="io.github.thelinuxseal.sealconf.SealconfConfigurable"/>
+        <notificationGroup id="Seal Config" displayType="BALLOON"/>
+    </extensions>
+</idea-plugin>

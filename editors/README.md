@@ -2,8 +2,8 @@
 
 `sealconf lsp` is a language server: any editor that supports the
 [Language Server Protocol](https://microsoft.github.io/language-server-protocol/)
-can use it to show mistakes while you type, suggest names, and describe the field
-under the cursor. [Install `sealconf`](../README.md#install)
+can use it to show mistakes while you type, suggest names, describe them, and jump
+to where the template declares them. [Install `sealconf`](../README.md#install)
 first.
 
 A config is checked against the template with the same name in the same folder:
@@ -13,6 +13,23 @@ If there is no template at all, only the syntax is checked.
 ## VS Code
 
 See [vscode](vscode/README.md). It also adds syntax highlighting.
+
+## IntelliJ IDEA and other JetBrains IDEs
+
+See [intellij](intellij/README.md).
+
+## Kate
+
+1. Copy [kate/sealconf.xml](kate/sealconf.xml), which adds the highlighting, to
+   `~/.local/share/org.kde.syntax-highlighting/syntax/`, and restart Kate.
+2. Turn on **LSP Client** in **Settings > Configure Kate > Plugins**.
+3. Put the contents of [kate/settings.json](kate/settings.json) in **Settings >
+   Configure Kate > LSP Client > User Server Settings**. If there is something there
+   already, only add the `sealconf` entry to its `servers`.
+
+Newer versions of Kate ask before they start `sealconf` for the first time. To set a
+default template, add this to the `sealconf` entry:
+`"initializationOptions": { "template": "/path/to/game.slcft" }`.
 
 ## Neovim 0.11 or later
 

@@ -25,6 +25,8 @@ pub struct Suggestion {
     pub text: String,
     pub kind: SuggestionKind,
     pub detail: String,
+    /// The comment above its declaration.
+    pub comment: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,6 +46,16 @@ pub struct Description {
     /// Its declaration, as in a template.
     pub code: String,
     pub note: Option<&'static str>,
+    /// The comment above the declaration.
+    pub comment: Option<String>,
+}
+
+/// Where a name is declared.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Declaration {
+    /// Whether it is in the template, rather than in the file with the name.
+    pub in_template: bool,
+    pub pos: Pos,
 }
 
 /// A local variable, a parameter or a function.
@@ -53,6 +65,8 @@ pub(crate) struct Definition {
     pub is_function: bool,
     pub local: bool,
     pub code: String,
+    pub pos: Pos,
+    pub comment: Option<String>,
 }
 
 /// One step of a path that is being written.
@@ -211,13 +225,28 @@ pub fn suggest(
     out.list
 }
 
-/// Describes the name at a position.
-pub fn describe(
+/// What a name in a file refers to.
+struct Name<'o> {
+    start: Pos,
+    end: Pos,
+    meaning: Meaning<'o>,
+}
+
+enum Meaning<'o> {
+    Definition {
+        definition: Definition,
+        in_template: bool,
+    },
+    /// Never empty. There are several if the path has key lists.
+    Nodes { path: String, nodes: Vec<&'o Shape> },
+}
+
+fn identify<'o>(
     text: &str,
     pos: Pos,
     is_template: bool,
-    outline: Option<&Outline>,
-) -> Option<Description> {
+    outline: Option<&'o Outline>,
+) -> Option<Name<'o>> {
     let tokens = lex_valid_part(text);
     let source = Source::new(text, &tokens);
     let index = tokens.iter().position(|token| {
@@ -229,27 +258,30 @@ pub fn describe(
         Tok::Str(name) => name,
         _ => return None,
     };
-    let answer = |code: String, note| {
-        Some(Description {
+    let answer = |meaning| {
+        Some(Name {
             start: token.pos,
             end: token.end,
-            code,
-            note,
+            meaning,
         })
     };
-    let called = tokens
-        .get(index + 1)
-        .is_some_and(|next| next.tok == Tok::LParen);
+    let next = tokens.get(index + 1);
+    let called = next.is_some_and(|next| next.tok == Tok::LParen);
     let defined = |names: Vec<Definition>| {
         let own = names.into_iter().chain(definitions(&source, is_template));
         let shared = outline.iter().flat_map(|outline| &outline.functions);
-        own.chain(shared.cloned())
-            .find(|definition| definition.name == *name && definition.is_function == called)
+        own.map(|definition| (definition, is_template))
+            .chain(shared.map(|function| (function.clone(), true)))
+            .find(|(found, _)| found.name == *name && found.is_function == called)
+            .map(|(definition, in_template)| Meaning::Definition {
+                definition,
+                in_template,
+            })
     };
     let root = outline.map(|outline| &outline.root);
 
     let (path, nodes) = match place(&source, &tokens[..index])? {
-        Place::Key { .. } if called => return answer(defined(Vec::new())?.code, None),
+        Place::Key { .. } if called => return answer(defined(Vec::new())?),
         Place::Key { mut path, .. } => {
             path.push(Segment::Key(name.clone()));
             let nodes = find(root?, &path);
@@ -266,7 +298,7 @@ pub fn describe(
                     return None;
                 }
                 if let Some(definition) = defined(names) {
-                    return answer(definition.code, None);
+                    return answer(definition);
                 }
             }
             before.push(name.clone());
@@ -275,23 +307,80 @@ pub fn describe(
         }
         Place::Type | Place::Body => return None,
     };
-    let node = nodes.first()?;
-    // With several keys, only show what they have in common.
-    let same = nodes.iter().all(|other| other.detail() == node.detail());
+    if nodes.is_empty() {
+        return None;
+    }
     let path: Vec<String> = path.iter().map(Segment::show).collect();
     let path = path.join(".");
-    match &node.kind {
-        ShapeKind::Object { .. } => {
-            let dot = if node.is_collection() { "." } else { "" };
-            answer(format!("obj {path}{dot}{}", node.key_set()), None)
+    answer(Meaning::Nodes { path, nodes })
+}
+
+/// Describes the name at a position.
+pub fn describe(
+    text: &str,
+    pos: Pos,
+    is_template: bool,
+    outline: Option<&Outline>,
+) -> Option<Description> {
+    let name = identify(text, pos, is_template, outline)?;
+    let (code, note, comment) = match name.meaning {
+        Meaning::Definition { definition, .. } => (definition.code, None, definition.comment),
+        Meaning::Nodes { path, nodes } => {
+            let node = nodes.first()?;
+            // With several keys, only show what they have in common.
+            let same = nodes.iter().all(|other| other.detail() == node.detail());
+            let (code, note) = match &node.kind {
+                ShapeKind::Object { .. } => {
+                    let dot = if node.is_collection() { "." } else { "" };
+                    (format!("obj {path}{dot}{}", node.key_set()), None)
+                }
+                ShapeKind::Value { ty, .. } if !same => {
+                    let note = "The default depends on the key.";
+                    (format!("{ty} {path}"), Some(note))
+                }
+                ShapeKind::Value { ty, default, .. } => {
+                    let note = default.is_none().then_some("Required: it has no default.");
+                    (format!("{ty} {path}{}", node.rest()), note)
+                }
+            };
+            (code, note, node.comment.clone())
         }
-        ShapeKind::Value { ty, .. } if !same => answer(
-            format!("{ty} {path}"),
-            Some("The default depends on the key."),
-        ),
-        ShapeKind::Value { ty, default, .. } => {
-            let note = default.is_none().then_some("Required: it has no default.");
-            answer(format!("{ty} {path}{}", node.rest()), note)
+    };
+    Some(Description {
+        start: name.start,
+        end: name.end,
+        code,
+        note,
+        comment,
+    })
+}
+
+/// Finds where the name at a position is declared. There can be several places if
+/// it is in a path with key lists.
+pub fn declarations(
+    text: &str,
+    pos: Pos,
+    is_template: bool,
+    outline: Option<&Outline>,
+) -> Vec<Declaration> {
+    match identify(text, pos, is_template, outline).map(|name| name.meaning) {
+        None => Vec::new(),
+        Some(Meaning::Definition {
+            definition,
+            in_template,
+        }) => vec![Declaration {
+            in_template,
+            pos: definition.pos,
+        }],
+        Some(Meaning::Nodes { nodes, .. }) => {
+            let mut places: Vec<Pos> = nodes.iter().map(|node| node.pos).collect();
+            places.sort();
+            places.dedup();
+            let place = |pos| Declaration {
+                in_template: true,
+                pos,
+            };
+            places.into_iter().map(place).collect()
         }
     }
 }
@@ -504,6 +593,8 @@ fn open(source: &Source, outer: &Frame, statement: &[Token]) -> Frame {
                         is_function: false,
                         local: true,
                         code: source.slice(&tokens[..end]),
+                        pos: rest[0].pos,
+                        comment: None,
                     })
                 })
                 .collect(),
@@ -652,6 +743,8 @@ fn definition(source: &Source, statement: &[Token]) -> Option<Definition> {
         is_function,
         local,
         code: source.slice(&statement[..end]),
+        pos: name.pos,
+        comment: source.comment_above(statement[0].pos),
     })
 }
 
@@ -688,7 +781,14 @@ struct Suggestions {
 }
 
 impl Suggestions {
-    fn add(&mut self, name: &str, text: String, kind: SuggestionKind, detail: String) {
+    fn add(
+        &mut self,
+        name: &str,
+        text: String,
+        kind: SuggestionKind,
+        detail: String,
+        comment: Option<String>,
+    ) {
         let is_function = kind == SuggestionKind::Function;
         if self.seen.insert((name.to_string(), is_function)) {
             self.list.push(Suggestion {
@@ -696,13 +796,14 @@ impl Suggestions {
                 text,
                 kind,
                 detail,
+                comment,
             });
         }
     }
 
     fn keyword(&mut self, word: &str) {
         let kind = SuggestionKind::Keyword;
-        self.add(word, word.to_string(), kind, String::new());
+        self.add(word, word.to_string(), kind, String::new(), None);
     }
 
     fn types(&mut self) {
@@ -715,7 +816,13 @@ impl Suggestions {
             false => SuggestionKind::Variable,
         };
         let name = definition.name;
-        self.add(&name, name.clone(), kind, definition.code);
+        self.add(
+            &name,
+            name.clone(),
+            kind,
+            definition.code,
+            definition.comment,
+        );
     }
 
     fn shape(&mut self, shape: &Shape) {
@@ -724,7 +831,13 @@ impl Suggestions {
             ShapeKind::Value { .. } => SuggestionKind::Field,
         };
         if !shape.name.is_empty() {
-            self.add(&shape.name, show_key(&shape.name), kind, shape.detail());
+            self.add(
+                &shape.name,
+                show_key(&shape.name),
+                kind,
+                shape.detail(),
+                shape.comment.clone(),
+            );
         }
     }
 }

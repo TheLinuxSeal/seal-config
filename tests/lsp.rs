@@ -224,6 +224,18 @@ fn finds_the_template() {
         "only the syntax was checked, because `other.slcft` was not found next to this file"
     );
 
+    // Settings that are not for this server must not change anything.
+    let settings = json!({ "sealconf": { "template": "shared.slcft" } });
+    for settings in [settings, json!({})] {
+        editor.notify(
+            "workspace/didChangeConfiguration",
+            json!({ "settings": settings }),
+        );
+    }
+    assert_eq!(editor.mistakes("other.slcf"), [""; 0]);
+    editor.change("other.slcf", "a = 2;");
+    assert_eq!(editor.mistakes("other.slcf"), [""; 0]);
+
     // Compiled files are not checked, and unsaved ones have no template.
     editor.open("game.slcfc", "nonsense");
     editor.change("other.slcf", "a = ;");
@@ -304,10 +316,25 @@ fn suggests_and_describes() {
     );
     assert_eq!(found["range"]["end"], json!({ "line": 0, "character": 7 }));
 
+    let params = at(&editor, "game.slcf", 0, 6);
+    let found = editor.request("textDocument/definition", params)["result"].clone();
+    assert_eq!(found.as_array().unwrap().len(), 1);
+    assert_eq!(found[0]["uri"], editor.uri("game.slcft"));
+    assert_eq!(
+        found[0]["range"]["start"],
+        json!({ "line": 0, "character": 18 })
+    );
+    assert_eq!(
+        found[0]["range"]["end"],
+        json!({ "line": 0, "character": 19 })
+    );
+
     // Not a config, no such file, and no such line.
     editor.open("game.slcfc", "o{}");
     for (file, line) in [("game.slcfc", 0), ("none.slcf", 0), ("game.slcf", 9)] {
         let params = at(&editor, file, line, 99);
+        let places = editor.request("textDocument/definition", params.clone());
+        assert_eq!(places["result"], json!([]));
         assert_eq!(
             editor.request("textDocument/hover", params.clone())["result"],
             Value::Null

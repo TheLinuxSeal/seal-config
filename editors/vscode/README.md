@@ -2,7 +2,8 @@
 
 - Shows mistakes in templates (`.slcft`) and configs (`.slcf`) while you type.
 - Suggests fields, keys, variables and functions.
-- Shows a field's type, default and range when you point at it.
+- Shows a field's type, default, range and comment when you point at it.
+- Go to Definition jumps to where the template declares it.
 
 These need the `sealconf` program. The rest works without it:
 

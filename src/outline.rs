@@ -19,6 +19,9 @@ pub struct Outline {
 pub(crate) struct Shape {
     /// Empty for the child of an open collection that stands for any other key.
     pub name: String,
+    /// Where it is declared.
+    pub pos: Pos,
+    pub comment: Option<String>,
     pub kind: ShapeKind,
 }
 
@@ -76,6 +79,11 @@ fn shape(tree: &Tree, id: usize, source: &Source) -> Shape {
     };
     Shape {
         name: node.name.to_string(),
+        pos: node.pos,
+        comment: match node.explicit {
+            true => source.comment_above(node.pos),
+            false => None,
+        },
         kind,
     }
 }
@@ -116,6 +124,21 @@ impl<'a> Source<'a> {
             }
             _ => String::new(),
         }
+    }
+
+    /// The text of the comments on the lines directly above a position.
+    pub fn comment_above(&self, pos: Pos) -> Option<String> {
+        let line = |index: usize| {
+            let end = self.lines.get(index + 1).copied();
+            let text = &self.text[self.lines[index]..end.unwrap_or(self.text.len())];
+            let text = text.trim().strip_prefix("//")?;
+            Some(text.trim_start_matches('/').trim())
+        };
+        let last = (pos.line - 1).min(self.lines.len());
+        let mut lines: Vec<&str> = (0..last).rev().map_while(line).collect();
+        lines.reverse();
+        let text = lines.join("\n").trim().to_string();
+        (!text.is_empty()).then_some(text)
     }
 
     /// The text of the value that contains a position. Values never contain the

@@ -1,0 +1,79 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE language>
+<language name="Seal Config" section="Configuration" version="1" kateversion="5.62"
+          extensions="*.slcft;*.slcf;*.slcfc" casesensitive="1"
+          author="TheLinuxSeal" license="MIT">
+  <highlighting>
+    <list name="types">
+      <item>obj</item>
+      <item>u8</item>
+      <item>u16</item>
+      <item>u32</item>
+      <item>u64</item>
+      <item>i8</item>
+      <item>i16</item>
+      <item>i32</item>
+      <item>i64</item>
+      <item>f32</item>
+      <item>f64</item>
+      <item>bool</item>
+      <item>string</item>
+    </list>
+    <list name="keywords">
+      <item>local</item>
+      <item>in</item>
+      <item>return</item>
+    </list>
+    <list name="constants">
+      <item>true</item>
+      <item>false</item>
+    </list>
+    <contexts>
+      <context name="Normal" attribute="Normal" lineEndContext="#stay">
+        <DetectSpaces/>
+        <Detect2Chars attribute="Comment" context="Comment" char="/" char1="/"/>
+        <DetectChar attribute="String" context="String" char="&quot;"/>
+        <keyword attribute="Type" context="#stay" String="types"/>
+        <keyword attribute="Keyword" context="#stay" String="keywords"/>
+        <keyword attribute="Constant" context="#stay" String="constants"/>
+        <RegExpr attribute="Variable" context="#stay" String="\$key\b"/>
+        <RegExpr attribute="Function" context="#stay" String="\b[A-Za-z_][A-Za-z0-9_]*(?=\s*\()"/>
+        <RegExpr attribute="Number" context="#stay" String="\b(?:0x[0-9A-Fa-f]+|[0-9]+(?:\.[0-9]+)?(?:[eE][-+]?[0-9]+)?)\b"/>
+        <DetectIdentifier/>
+        <DetectChar attribute="Symbol" context="#stay" char="{" beginRegion="Block"/>
+        <DetectChar attribute="Symbol" context="#stay" char="}" endRegion="Block"/>
+        <AnyChar attribute="Symbol" context="#stay" String="=;,.[]()+-*/"/>
+      </context>
+      <context name="Comment" attribute="Comment" lineEndContext="#pop">
+        <DetectSpaces/>
+        <IncludeRules context="##Comments"/>
+        <DetectIdentifier/>
+      </context>
+      <context name="String" attribute="String" lineEndContext="#pop">
+        <DetectChar attribute="String" context="#pop" char="&quot;"/>
+        <RegExpr attribute="Escape" context="#stay" String="\\(?:[&quot;\\nrt]|u\{[0-9A-Fa-f]+\})"/>
+        <RegExpr attribute="Error" context="#stay" String="\\.?"/>
+      </context>
+    </contexts>
+    <itemDatas>
+      <itemData name="Normal" defStyleNum="dsNormal"/>
+      <itemData name="Comment" defStyleNum="dsComment"/>
+      <itemData name="String" defStyleNum="dsString"/>
+      <itemData name="Escape" defStyleNum="dsSpecialChar"/>
+      <itemData name="Error" defStyleNum="dsError"/>
+      <itemData name="Type" defStyleNum="dsDataType"/>
+      <itemData name="Keyword" defStyleNum="dsKeyword"/>
+      <itemData name="Constant" defStyleNum="dsConstant"/>
+      <itemData name="Variable" defStyleNum="dsVariable"/>
+      <itemData name="Function" defStyleNum="dsFunction"/>
+      <itemData name="Number" defStyleNum="dsDecVal"/>
+      <itemData name="Symbol" defStyleNum="dsOperator"/>
+    </itemDatas>
+  </highlighting>
+  <general>
+    <comments>
+      <comment name="singleLine" start="//" position="afterwhitespace"/>
+    </comments>
+    <keywords casesensitive="1"/>
+  </general>
+</language>

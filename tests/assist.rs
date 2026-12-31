@@ -1,6 +1,6 @@
 //! Suggestions and descriptions. In these files, `|` marks the cursor.
 
-use sealconf::{Outline, Pos, describe, suggest};
+use sealconf::{Outline, Pos, declarations, describe, suggest};
 
 const TEMPLATE: &str = r#"
 local string prefix = "Profile ";
@@ -205,6 +205,93 @@ fn describes_names() {
     );
 }
 
+const COMMENTED: &str = "\
+// Not about memory.
+
+// How much memory to use,
+//   in megabytes.
+u32 memory;
+// The video settings.
+u8 video.fps = 60;
+/// Adds things.
+u8 add(u8 a) { return a; }
+obj profiles.[
+    // For old machines.
+    small,
+    large,
+    *
+] = { u8 level = 0; }
+profiles.small.level = 1;
+";
+
+#[test]
+fn shows_comments() {
+    let outline = Outline::new(COMMENTED).unwrap();
+    let comment = |marked: &str| {
+        let (text, pos) = split(marked);
+        describe(&text, pos, false, Some(&outline)).unwrap().comment
+    };
+    let some = |text: &str| Some(text.to_string());
+    assert_eq!(
+        comment("mem|ory"),
+        some("How much memory to use,\nin megabytes.")
+    );
+    assert_eq!(comment("video.f|ps"), some("The video settings."));
+    // That comment is not about the whole object.
+    assert_eq!(comment("vid|eo.fps"), None);
+    assert_eq!(comment("memory = a|dd(1)"), some("Adds things."));
+    assert_eq!(comment("profiles.sm|all"), some("For old machines."));
+    assert_eq!(comment("profiles.lar|ge"), None);
+    assert_eq!(
+        comment("// Mine.\nlocal u8 x = 1; memory = |x;"),
+        some("Mine.")
+    );
+    let found = suggest("", Pos::START, false, Some(&outline));
+    assert_eq!(found[0].comment, comment("mem|ory"));
+}
+
+#[test]
+fn finds_declarations() {
+    let outline = Outline::new(COMMENTED).unwrap();
+    let find = |marked: &str, is_template| {
+        let (text, pos) = split(marked);
+        let found = declarations(&text, pos, is_template, Some(&outline));
+        let show = |place: &sealconf::Declaration| {
+            let file = if place.in_template {
+                "template"
+            } else {
+                "here"
+            };
+            format!("{file} {}", place.pos)
+        };
+        found.iter().map(show).collect::<Vec<_>>().join(", ")
+    };
+    assert_eq!(find("mem|ory = 1;", false), "template 5:5");
+    assert_eq!(find("video.fp|s = 1;", false), "template 7:10");
+    assert_eq!(find("vide|o.fps = 1;", false), "template 7:4");
+    assert_eq!(find("memory = ad|d(1);", false), "template 9:4");
+    assert_eq!(find("pro|files.small {}", false), "template 10:5");
+    assert_eq!(find("profiles.lar|ge {}", false), "template 13:5");
+    assert_eq!(find("profiles.mi|ne {}", false), "template 10:14");
+    // The declaration, not the later default.
+    assert_eq!(find("profiles.small.lev|el = 1;", false), "template 15:10");
+    assert_eq!(
+        find("profiles.[small, large].lev|el = 1;", false),
+        "template 15:10"
+    );
+    assert_eq!(find("local u8 x = 1; memory = x|;", false), "here 1:10");
+    assert_eq!(
+        find("local u8 f(u8 x) { u8 y = x; return |y; }", false),
+        "here 1:23"
+    );
+    assert_eq!(find("local u8 f(u8 x) { return |x; }", false), "here 1:15");
+    assert_eq!(find("unknown| = 1;", false), "");
+    assert_eq!(
+        find("u8 f() { return 1; } memory = f|();", true),
+        "template 1:4"
+    );
+}
+
 /// Editors ask at any point of any file, so nothing may panic.
 #[test]
 fn survives_every_position() {
@@ -224,6 +311,7 @@ fn survives_every_position() {
                         for outline in [None, Some(&outline)] {
                             suggest(text, pos, is_template, outline);
                             describe(text, pos, is_template, outline);
+                            declarations(text, pos, is_template, outline);
                         }
                     }
                 }

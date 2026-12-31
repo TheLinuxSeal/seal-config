@@ -3,7 +3,7 @@
 //!
 //! <https://microsoft.github.io/language-server-protocol/>
 
-use sealconf::{Diagnostic, Error, Outline, Pos, Source, SuggestionKind};
+use sealconf::{Declaration, Diagnostic, Error, Outline, Pos, Source, SuggestionKind};
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap};
 use std::io::{self, BufRead, Read, Write};
@@ -139,6 +139,17 @@ struct Server {
     markdown: bool,
 }
 
+/// What a request about a place in a document needs to know.
+struct Located<'a> {
+    uri: String,
+    text: &'a str,
+    pos: Pos,
+    is_template: bool,
+    /// The URI and text of the template, which is the document itself if that is one.
+    template: Option<(String, String)>,
+    outline: Option<Rc<Outline>>,
+}
+
 /// A template that a config is checked against.
 struct Template {
     uri: String,
@@ -174,6 +185,7 @@ impl Server {
                             // Editors send the whole text after every change.
                             "textDocumentSync": { "openClose": true, "change": 1 },
                             "completionProvider": { "triggerCharacters": [".", "["] },
+                            "definitionProvider": true,
                             "hoverProvider": true,
                         },
                         "serverInfo": {
@@ -192,6 +204,10 @@ impl Server {
             }
             ("textDocument/completion", _) => {
                 let result = self.suggest(params).unwrap_or_default();
+                self.reply(id, result.into());
+            }
+            ("textDocument/definition", _) => {
+                let result = self.declarations(params).unwrap_or_default();
                 self.reply(id, result.into());
             }
             ("textDocument/hover", _) => {
@@ -269,8 +285,11 @@ impl Server {
                 }
             }
             "workspace/didChangeConfiguration" => {
-                self.configure(&params["settings"]["sealconf"]);
-                self.mark_all_changed();
+                // Some editors send settings that do not mention this server.
+                if let Some(settings) = params["settings"].get("sealconf") {
+                    self.configure(settings);
+                    self.mark_all_changed();
+                }
             }
             "workspace/didChangeWatchedFiles" => self.mark_all_changed(),
             _ => {}
@@ -308,29 +327,35 @@ impl Server {
         }
     }
 
-    /// The document and position that a request is about, whether the document is a
-    /// template, and what its template declares.
-    fn locate(&self, params: &Value) -> Option<(&str, Pos, bool, Option<Rc<Outline>>)> {
-        let document = self
-            .documents
-            .get(params["textDocument"]["uri"].as_str()?)?;
+    fn locate(&self, params: &Value) -> Option<Located<'_>> {
+        let uri = params["textDocument"]["uri"].as_str()?;
+        let document = self.documents.get(uri)?;
         let is_template = document.kind? == Kind::Template;
-        let pos = position(&document.text, &params["position"])?;
-        let outline = if is_template {
-            document.outline.clone()
+        let template = if is_template {
+            Some((uri.to_string(), document.text.clone()))
         } else {
-            let template = self.find_template(document);
-            template.and_then(|t| match self.documents.get(&t.uri) {
-                Some(open) => open.outline.clone(),
-                None => Outline::new(&t.text.ok()?).ok().map(Rc::new),
-            })
+            let found = self.find_template(document);
+            found.and_then(|found| Some((found.uri, found.text.ok()?)))
         };
-        Some((&document.text, pos, is_template, outline))
+        let outline = template
+            .as_ref()
+            .and_then(|(uri, text)| match self.documents.get(uri) {
+                Some(open) => open.outline.clone(),
+                None => Outline::new(text).ok().map(Rc::new),
+            });
+        Some(Located {
+            uri: uri.to_string(),
+            text: &document.text,
+            pos: position(&document.text, &params["position"])?,
+            is_template,
+            template,
+            outline,
+        })
     }
 
     fn suggest(&self, params: &Value) -> Option<Vec<Value>> {
-        let (text, pos, is_template, outline) = self.locate(params)?;
-        let found = sealconf::suggest(text, pos, is_template, outline.as_deref());
+        let at = self.locate(params)?;
+        let found = sealconf::suggest(at.text, at.pos, at.is_template, at.outline.as_deref());
         let show = |(index, suggestion): (usize, &sealconf::Suggestion)| {
             let kind = match suggestion.kind {
                 SuggestionKind::Function => 3,
@@ -339,27 +364,31 @@ impl Server {
                 SuggestionKind::Object => 9,
                 SuggestionKind::Keyword => 14,
             };
-            json!({
+            let mut item = json!({
                 "label": suggestion.name,
                 "insertText": suggestion.text,
                 "kind": kind,
                 "detail": suggestion.detail,
                 // Keeps the order of the template.
                 "sortText": format!("{index:06}"),
-            })
+            });
+            if let Some(comment) = &suggestion.comment {
+                item["documentation"] = comment.as_str().into();
+            }
+            item
         };
         Some(found.iter().enumerate().map(show).collect())
     }
 
     fn describe(&self, params: &Value) -> Option<Value> {
-        let (text, pos, is_template, outline) = self.locate(params)?;
-        let found = sealconf::describe(text, pos, is_template, outline.as_deref())?;
+        let at = self.locate(params)?;
+        let found = sealconf::describe(at.text, at.pos, at.is_template, at.outline.as_deref())?;
         let mut value = found.code;
         if self.markdown {
             value = format!("```sealconf\n{value}\n```");
         }
-        if let Some(note) = found.note {
-            value += &format!("\n\n{note}");
+        for more in [found.comment.as_deref(), found.note].into_iter().flatten() {
+            value += &format!("\n\n{more}");
         }
         let kind = if self.markdown {
             "markdown"
@@ -369,10 +398,24 @@ impl Server {
         Some(json!({
             "contents": { "kind": kind, "value": value },
             "range": {
-                "start": range(text, found.start)["start"],
-                "end": range(text, found.end)["start"],
+                "start": range(at.text, found.start)["start"],
+                "end": range(at.text, found.end)["start"],
             },
         }))
+    }
+
+    fn declarations(&self, params: &Value) -> Option<Vec<Value>> {
+        let at = self.locate(params)?;
+        let outline = at.outline.as_deref();
+        let found = sealconf::declarations(at.text, at.pos, at.is_template, outline);
+        let show = |place: &Declaration| {
+            let (uri, text) = match &at.template {
+                Some((uri, text)) if place.in_template => (uri, text.as_str()),
+                _ => (&at.uri, at.text),
+            };
+            json!({ "uri": uri, "range": range(text, place.pos) })
+        };
+        Some(found.iter().map(show).collect())
     }
 
     fn check_template(&self, document: &Document) -> Vec<Value> {
