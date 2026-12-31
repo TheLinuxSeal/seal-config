@@ -64,12 +64,19 @@ game.slcf:6:22: `profiles."My Profile".graphics_level`: 7 is outside the range 0
 
 ## Install
 
-There are no ready-made downloads yet. With a recent stable
-[Rust](https://rustup.rs), run this in a copy of this repository:
+Download `sealconf` for Linux, Windows or macOS from the
+[releases](https://github.com/TheLinuxSeal/seal-config/releases), unpack it, and put the
+program in a folder that is in your `PATH`. The programs are not signed, so Windows and
+macOS may warn about them.
+
+Or build it with a recent stable [Rust](https://rustup.rs), in a copy of this
+repository:
 
 ```sh
 cargo install --path . --locked
 ```
+
+[Nix](#nix) users can use the flake.
 
 ## Use
 
@@ -93,6 +100,34 @@ There are extensions for [VS Code](editors/vscode/README.md) and
 [JetBrains IDEs](editors/intellij/README.md), and settings for
 [Kate, Neovim and Helix](editors/README.md). They show mistakes, suggestions and
 descriptions while you type. Other editors can too, through the language server in `sealconf lsp`.
+
+## Nix
+
+Add this repository to the inputs of your `flake.nix`:
+
+```nix
+inputs.seal-config.url = "github:TheLinuxSeal/seal-config";
+```
+
+`seal-config.packages.${system}.default` is the `sealconf` program. It also has two
+functions:
+
+```nix
+let
+  sealconf = seal-config.packages.${system}.default;
+  files = { template = ./game.slcft; config = ./game.slcf; };
+in {
+  # Reads a config as a Nix value.
+  memory = (sealconf.load files).max_mem_mb;
+
+  # Compiles a config into a file. `format` can also be json, yaml, toml or nix.
+  file = sealconf.compile (files // { format = "compiled"; });
+}
+```
+
+A mistake in the config stops the build. `load` builds the config while Nix evaluates,
+which needs `allow-import-from-derivation`; that is on by default. There is also
+`overlays.default`, which adds `pkgs.sealconf`.
 
 ## More
 

@@ -12,8 +12,11 @@ These need the `sealconf` program. The rest works without it:
 
 ## Install
 
-The extension is not in the marketplace yet. With [Node.js](https://nodejs.org), run
-this in this folder:
+Download `seal-config-vscode.vsix` from the
+[releases](https://github.com/TheLinuxSeal/seal-config/releases). In VS Code, open the
+Extensions view and choose **Install from VSIX** in its `...` menu.
+
+To build it instead, run this in this folder. It needs [Node.js](https://nodejs.org).
 
 ```sh
 npm install

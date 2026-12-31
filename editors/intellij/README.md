@@ -9,20 +9,18 @@ For IntelliJ IDEA, PyCharm, CLion, RustRover and the other JetBrains IDEs, versi
 
 ## Install
 
-The plugin is not in the marketplace yet. With Java 25, run this in this folder:
-
-```sh
-./gradlew buildPlugin
-```
-
-This downloads an IDE to build with. To use an installed one instead, add
-`-PlocalIde=/path/to/idea`.
-
-Then choose **Settings > Plugins > ⚙ > Install Plugin from Disk** and pick the file in
-`build/distributions`.
+Download `seal-config-jetbrains.zip` from the
+[releases](https://github.com/TheLinuxSeal/seal-config/releases). Then choose
+**Settings > Plugins > ⚙ > Install Plugin from Disk** and pick that file.
 
 If the IDE cannot find `sealconf`, set its path in **Settings > Tools > Seal Config**.
 The default template for configs without their own is set there too.
+
+## Build
+
+With Java 25, run `./gradlew buildPlugin` in this folder. The plugin is then in
+`build/distributions`. This downloads an IDE to build with; to use an installed one
+instead, add `-PlocalIde=/path/to/idea`.
 
 ## Test
 
