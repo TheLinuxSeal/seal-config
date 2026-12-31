@@ -1,0 +1,137 @@
+# Builds everything for download. Pushing a tag such as v0.1.0 also puts the files in
+# a draft release, which stays hidden until somebody publishes it on GitHub.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  program:
+    strategy:
+      matrix:
+        include:
+          # Linux programs contain their C library, so they run on any distribution.
+          - { name: linux-x64, os: ubuntu-latest, target: x86_64-unknown-linux-musl }
+          - { name: linux-arm64, os: ubuntu-latest, target: aarch64-unknown-linux-musl }
+          - { name: windows-x64, os: windows-latest, target: x86_64-pc-windows-msvc }
+          - { name: macos-arm64, os: macos-latest, target: aarch64-apple-darwin }
+          - { name: macos-x64, os: macos-latest, target: x86_64-apple-darwin }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      CARGO_BUILD_TARGET: ${{ matrix.target }}
+      # Rust's own linker, because the runner has none for ARM.
+      CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
+      # Otherwise Windows needs the Visual C++ runtime to be installed.
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.x"
+      - name: Build
+        run: |
+          rustup target add ${{ matrix.target }}
+          cargo build --locked --release
+
+      - name: Check that the program works
+        run: |
+          case "${{ matrix.name }}" in
+            linux-arm64) sudo apt-get install -qy qemu-user > /dev/null; run=qemu-aarch64 ;;
+            macos-x64) softwareupdate --install-rosetta --agree-to-license || true ;;
+          esac
+          case="tests/cases/check/ok/spec_example"
+          $run target/${{ matrix.target }}/release/sealconf build \
+            $case/template.slcft $case/config.slcf -o built.slcfc
+          target=$(rustc -vV | sed -n 's/^host: //p')
+          cargo run --quiet --locked --target "$target" -- build \
+            $case/template.slcft $case/config.slcf -o expected.slcfc
+          cmp built.slcfc expected.slcfc
+
+      - name: Pack
+        run: |
+          folder=sealconf-${{ matrix.name }}
+          mkdir "$folder" files
+          cp LICENSE README.md SPEC.md "$folder"
+          python tools/licenses.py > "$folder/THIRD-PARTY.txt"
+          cp "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html" \
+            "$folder/THIRD-PARTY-RUST.html"
+          if [ "$RUNNER_OS" = Windows ]; then
+            cp target/${{ matrix.target }}/release/sealconf.exe "$folder"
+            7z a "files/$folder.zip" "$folder"
+          else
+            cp target/${{ matrix.target }}/release/sealconf "$folder"
+            tar -czf "files/$folder.tar.gz" "$folder"
+          fi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.name }}
+          path: files/*
+          if-no-files-found: error
+
+  extensions:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 25
+      - name: VS Code
+        working-directory: editors/vscode
+        run: |
+          npm ci --ignore-scripts
+          npx --yes @vscode/vsce@4.1.1 package --out seal-config-vscode.vsix
+      - name: JetBrains IDEs
+        working-directory: editors/intellij
+        run: |
+          ./gradlew --console=plain buildPlugin
+          mv build/distributions/seal-config-*.zip build/seal-config-jetbrains.zip
+      - uses: actions/upload-artifact@v7
+        with:
+          name: extensions
+          path: |
+            editors/vscode/seal-config-vscode.vsix
+            editors/intellij/build/seal-config-jetbrains.zip
+          if-no-files-found: error
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: [program, extensions]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check that all versions match the tag
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          grep -qxF "version = \"$version\"" Cargo.toml
+          grep -qF "\"version\": \"$version\"" editors/vscode/package.json
+          grep -qxF "version = \"$version\"" editors/intellij/build.gradle.kts
+      - uses: actions/download-artifact@v8
+        with:
+          path: artifacts
+      - name: Create a draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir files
+          find artifacts -type f -exec mv {} files/ \;
+          cd files
+          sha256sum * > SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" * --draft --verify-tag \
+            --title "Seal Config ${GITHUB_REF_NAME#v}" --generate-notes
