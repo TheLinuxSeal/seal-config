@@ -517,3 +517,109 @@ key        = IDENT | STRING ;
   other tools its types, required fields and ranges.
 - **Binary format.** The compiled body could become binary without affecting
   templates or configs.
+
+## 12. Proposal: lists of objects
+
+**Not implemented.** Once accepted, this will move into the sections above.
+
+### 12.1 Templates
+
+`obj[]` declares a list of objects. The block describes every item:
+
+```
+obj[] addresses {
+    string address;
+    u8 prefix_length = 24 in 0..32;
+    string? label;
+}
+```
+
+- An item can contain anything that an object can, including collections and
+  other lists of objects.
+- Like any field, the list must be set unless it is optional (`obj[]? addresses
+  { ... }`) or has a default. A default is a separate statement:
+  `addresses = [];`. An unset optional list is left out of the result, which is
+  not the same as an empty list.
+- The items of a default must follow the block as well.
+- `obj[]` can also be the type of a collection's children: `obj[] routes.[*] { ... }`.
+- Several declarations of the same list merge, as for objects.
+
+### 12.2 Configs
+
+```
+addresses = [
+    { address = "192.168.1.10"; },
+    { address = "10.0.0.5"; prefix_length = 8; },
+];
+```
+
+- An item is a block, with the same rules as any other block in a config. Fields
+  that it does not set get their defaults. `{}` is an item with only defaults.
+- As with other lists, setting the list replaces all of it. Items are never
+  merged with those of a default.
+- `{ ... }` is allowed only as an item in the value of an `obj[]` field. It is not
+  an expression, so locals, parameters, functions and operators cannot use it.
+- Every list can end with a comma: `[1, 2,]`.
+
+### 12.3 Paths and references
+
+- Items have no names. Rules, selectors, references and config paths cannot point
+  into a list, so `addresses.[*].label = "x";` is an error.
+- Within an item, a reference looks in the item first, then in the objects around
+  the list. One item cannot refer to another.
+- A list of objects cannot be used in an expression.
+- `$key` is the key of the innermost collection around the field, as before. An
+  item has no key or number of its own.
+- Errors and readers count items from 0: `addresses.1.prefix_length`.
+
+### 12.4 Compiled files
+
+```
+addresses=[{address="192.168.1.10";prefix_length=24},{address="10.0.0.5";prefix_length=8}]
+```
+
+- Items keep the order in which they were written. Their fields follow section 8.2.
+- There is no comma after the last item, and no `;` before a `}`.
+- A list contains either objects or plain values, never both. `[]` is a valid
+  empty list of either kind.
+- The format stays at version 1, since no version has been released.
+- Items count towards the limits on nesting and on the number of objects.
+
+### 12.5 Readers
+
+- In a path, a number selects an item: `get_string("addresses.0.address")`. It has
+  no sign and no extra leading zeros. Whether a number is an item or a key depends
+  on what it is applied to, so existing paths keep their meaning.
+- Every reader gets a function for the number of items in any list. A missing
+  item is an error that states the length of the list.
+- An item can be opened as an object, so that code can loop over a list.
+
+### 12.6 Exports
+
+| Format | A list of objects becomes |
+|---|---|
+| **JSON** | an array of objects |
+| **YAML** | a block sequence of mappings |
+| **TOML** | an array of tables, `[[addresses]]`; an empty one is `addresses = []` |
+| **Nix** | a list of attribute sets |
+
+### 12.7 Grammar
+
+```ebnf
+t_stmt     = ... | "obj" "[" "]" [ "?" ] t_path t_block ;
+t_stmt     = ... | t_path "=" objects END ;
+c_stmt     = ... | c_path "=" objects END ;
+objects    = "[" c_block { "," c_block } [ "," ] "]" ;
+c_block    = "{" { c_stmt } "}" ;
+primary    = ... | "[" [ expr { "," expr } [ "," ] ] "]" ;
+```
+
+An empty list is parsed as a plain list, and accepted for both kinds of field.
+
+### 12.8 Alternatives considered
+
+- **Collections instead of lists.** `addresses.home { ... }` already works, and suits
+  data whose items have names. It cannot describe formats that need a list, such as
+  NixOS options, and it does not keep the order of added keys.
+- **Adding items in several places**, as in `addresses += { ... };`. The result would
+  depend on statement order, which has no meaning elsewhere in the language.
