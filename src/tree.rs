@@ -7,7 +7,7 @@
 //! that passes is valid for any config. The second pass applies the config.
 
 use crate::ast::*;
-use crate::config::{Children, ConfigKind, ConfigNode, Merging, Scopes};
+use crate::config::{Children, ConfigKind, ConfigNode, Merging, Scopes, Unit};
 use crate::error::{Origin, Place};
 use crate::eval::evaluate;
 use crate::parser::{Part, show_key, show_path};
@@ -73,6 +73,8 @@ pub enum NodeKind<'a> {
         optional: bool,
         /// `None` if nothing sets the list.
         items: Option<Vec<usize>>,
+        /// Which file sets the list, if one does.
+        origin: Origin,
         /// The template's default, if it has one.
         default: Option<&'a Expr>,
         /// Stands for any item, when checking a template alone.
@@ -178,6 +180,40 @@ impl<'a> Tree<'a> {
         })
     }
 
+    /// Describes which file of the config sets each value, in the shape of the result.
+    /// Leaves out the values that the template sets.
+    fn origins(&self, children: &[usize], units: &[Unit]) -> Fields {
+        let file = |origin| match origin {
+            Origin::Template => None,
+            Origin::Config(unit) => Some(Node::Value(Data::Int(units[unit].file as i128))),
+        };
+        let mut fields = Vec::new();
+        for &child in children {
+            let node = match &self.nodes[child].kind {
+                NodeKind::Object { children, .. } => {
+                    Some(Node::Object(self.origins(children, units)))
+                }
+                NodeKind::Value { value, .. } => value.and_then(|(origin, _)| file(origin)),
+                NodeKind::List { items, origin, .. } => file(*origin).map(|file| {
+                    let items = items
+                        .iter()
+                        .flatten()
+                        .map(|&item| match &self.nodes[item].kind {
+                            NodeKind::Object { children, .. } => self.origins(children, units),
+                            _ => Vec::new(),
+                        });
+                    let items = Node::List(items.collect());
+                    Node::Object(vec![("file".into(), file), ("items".into(), items)])
+                }),
+                NodeKind::Broken => None,
+            };
+            if let Some(node) = node {
+                fields.push((self.nodes[child].name().to_string(), node));
+            }
+        }
+        fields
+    }
+
     fn fields(&self, children: &[usize], values: &[Option<Val>]) -> Option<Fields> {
         let mut fields = Vec::new();
         for &child in children {
@@ -235,6 +271,16 @@ pub fn resolve(
     template: &[TemplateStmt],
     config: &ConfigFiles,
 ) -> std::result::Result<Node, Vec<Diagnostic>> {
+    resolve_with_origins(template, config).map(|(root, _)| root)
+}
+
+/// Like `resolve`, and also describes which file of the config sets each value: an index
+/// into its files, in the shape of the result. Lists of objects become
+/// `{ file; items; }`. Leaves out the values that the template sets.
+pub fn resolve_with_origins(
+    template: &[TemplateStmt],
+    config: &ConfigFiles,
+) -> std::result::Result<(Node, Node), Vec<Diagnostic>> {
     let template_error = |e| vec![Source::Template.error(e)];
 
     let (template_defs, rules) = check_rules(template).map_err(template_error)?;
@@ -273,10 +319,15 @@ pub fn resolve(
     let mut mistakes = std::mem::take(&mut merging.mistakes);
     match values {
         Ok(values) if mistakes.is_empty() => {
-            return tree.finish(ROOT, &values).ok_or_else(|| {
+            let Some(root) = tree.finish(ROOT, &values) else {
                 let error = Error::new(Pos::START, "internal error: a value is missing");
-                vec![Source::Config(0).error(error)]
-            });
+                return Err(vec![Source::Config(0).error(error)]);
+            };
+            let origins = match &tree.nodes[ROOT].kind {
+                NodeKind::Object { children, .. } => tree.origins(children, &merging.units),
+                _ => Vec::new(),
+            };
+            return Ok((root, Node::Object(origins)));
         }
         Ok(_) => {}
         Err(more) => mistakes.extend(more),
@@ -680,10 +731,10 @@ impl<'a> Builder<'a, '_> {
                 self.missing(context);
                 return Ok(NodeKind::Broken);
             }
-            let items = None;
             return Ok(NodeKind::List {
                 optional,
-                items,
+                items: None,
+                origin,
                 default,
                 any,
             });
@@ -697,6 +748,7 @@ impl<'a> Builder<'a, '_> {
             items => NodeKind::List {
                 optional,
                 items,
+                origin,
                 default,
                 any,
             },

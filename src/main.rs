@@ -1,7 +1,7 @@
 mod folder;
 mod lsp;
 
-use sealconf::{ConfigFiles, Diagnostic, Error, Format, Node, Source};
+use sealconf::{ConfigFile, ConfigFiles, Data, Diagnostic, Error, Format, Node, Source};
 use std::ffi::OsString;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -9,9 +9,11 @@ use std::process::ExitCode;
 
 const USAGE: &str = "\
 Usage:
-  sealconf build <TEMPLATE> <CONFIG> [-f <FORMAT>] [-o <FILE>]
+  sealconf build <TEMPLATE> <CONFIG> [-f <FORMAT>] [--origins] [-o <FILE>]
       Compiles a config. FORMAT is compiled (the default), json, yaml, toml or nix.
-      Prints the result unless -o is given.
+      Prints the result unless -o is given. With --origins, the result has three parts:
+      `config`, the `files` that were read, and `origins`, which has the same shape as
+      `config` and says which file sets each value, counted from 0.
   sealconf check <TEMPLATE> [CONFIG]
       Checks a template, or a config against its template.
   sealconf parse [--ast] <template|config> <FILE>
@@ -26,6 +28,7 @@ const MAX_SHOWN: usize = 20;
 struct Args {
     positional: Vec<OsString>,
     ast: bool,
+    origins: bool,
     format: Option<OsString>,
     output: Option<PathBuf>,
 }
@@ -37,6 +40,7 @@ fn parse_args(args: impl Iterator<Item = OsString>) -> Option<Args> {
     while let Some(arg) = args.next() {
         let repeated = match arg.to_str() {
             Some("--ast") => std::mem::replace(&mut parsed.ast, true),
+            Some("--origins") => std::mem::replace(&mut parsed.origins, true),
             Some("-f" | "--format") => parsed.format.replace(args.next()?).is_some(),
             Some("-o" | "--output") => parsed.output.replace(args.next()?.into()).is_some(),
             Some(option) if option.starts_with('-') => return None,
@@ -85,14 +89,17 @@ type Outcome = Result<String, Vec<String>>;
 fn run(args: &Args) -> Option<Outcome> {
     let (command, files) = args.positional.split_first()?;
     let files: Vec<&Path> = files.iter().map(Path::new).collect();
-    let builds = args.format.is_some() || args.output.is_some();
+    let builds = args.format.is_some() || args.output.is_some() || args.origins;
     match (command.to_str()?, files.as_slice()) {
         ("build", [template, config]) if !args.ast => {
             let format = match args.format.as_ref().map(|format| format.to_str()) {
                 None | Some(Some("compiled")) => None,
                 Some(name) => Some(Format::from_name(name?)?),
             };
-            Some(build(template, config, format, args.output.as_deref()))
+            if args.origins && format.is_none() {
+                return None;
+            }
+            Some(build(template, config, format, args))
         }
         ("check", [template]) if !args.ast && !builds => Some(check_template(template)),
         ("check", [template, config]) if !args.ast && !builds => {
@@ -141,6 +148,7 @@ fn check_template(template: &Path) -> Outcome {
 
 struct Loaded {
     root: Node,
+    origins: Node,
     template: String,
     config: ConfigFiles,
 }
@@ -162,10 +170,11 @@ fn load(template_file: &Path, config_file: &Path) -> Result<Loaded, Vec<String>>
         }
         text
     };
-    let root = sealconf::load_files(&template, &config)
+    let (root, origins) = sealconf::load_with_origins(&template, &config)
         .map_err(|errors| errors.iter().map(show).collect::<Vec<_>>())?;
     Ok(Loaded {
         root,
+        origins,
         template,
         config,
     })
@@ -189,7 +198,39 @@ fn show_file(config: &ConfigFiles, file: usize, config_file: &Path) -> PathBuf {
     }
 }
 
-fn build(template: &Path, config: &Path, format: Option<Format>, output: Option<&Path>) -> Outcome {
+/// Adds the files and the origins to a result.
+fn with_origins(loaded: &Loaded) -> Node {
+    let files = loaded.config.files();
+    let folder = files[0].path.parent().unwrap_or(Path::new(""));
+    let show = |file: &ConfigFile| {
+        let path = relative(&file.path, folder);
+        Data::String(path.to_string_lossy().replace('\\', "/"))
+    };
+    Node::Object(vec![
+        ("config".into(), loaded.root.clone()),
+        (
+            "files".into(),
+            Node::Value(Data::List(files.iter().map(show).collect())),
+        ),
+        ("origins".into(), loaded.origins.clone()),
+    ])
+}
+
+/// The path from a folder to a file. Both must be real paths.
+fn relative(path: &Path, folder: &Path) -> PathBuf {
+    let up = folder.ancestors().enumerate();
+    let found = up.into_iter().find_map(|(count, folder)| {
+        let rest = path.strip_prefix(folder).ok()?;
+        Some(
+            std::iter::repeat_n("..", count)
+                .collect::<PathBuf>()
+                .join(rest),
+        )
+    });
+    found.unwrap_or_else(|| path.to_path_buf())
+}
+
+fn build(template: &Path, config: &Path, format: Option<Format>, args: &Args) -> Outcome {
     let loaded = load(template, config)?;
     let text = if let Some(format) = format {
         let export = sealconf::export(&loaded.root, format).map_err(|errors| {
@@ -199,11 +240,18 @@ fn build(template: &Path, config: &Path, format: Option<Format>, output: Option<
         for warning in &export.warnings {
             eprintln!("warning: {warning}");
         }
-        export.text
+        match args.origins {
+            true => {
+                let all = sealconf::export(&with_origins(&loaded), format);
+                all.map_err(|_| vec!["cannot export the names of the files".to_string()])?
+                    .text
+            }
+            false => export.text,
+        }
     } else {
         sealconf::to_compiled(&loaded.root, &loaded.template, &loaded.config)
     };
-    let Some(output) = output else {
+    let Some(output) = &args.output else {
         return Ok(text);
     };
     std::fs::write(output, text).map_err(|e| vec![format!("{}: {e}", output.display())])?;

@@ -1,4 +1,1 @@
-"home-manager".users.sam = {
-    home.stateVersion = "26.11";
-    programs.git.enable = true;
-}
+"home-manager".users.sam = import("./people/sam.slcf");

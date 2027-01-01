@@ -52,6 +52,7 @@
                   { config, ... }:
                   {
                     options.home.stateVersion = lib.mkOption { type = lib.types.str; };
+                    options.home.note = lib.mkOption { type = lib.types.path; };
                     options.programs = lib.optionalAttrs (config.home.stateVersion != "") {
                       git.enable = lib.mkEnableOption "Git";
                     };
@@ -116,6 +117,7 @@
           assert users.users.sam.shell == system.pkgs.zsh;
           assert home-manager.users.sam.home.stateVersion == "26.11";
           assert home-manager.users.sam.programs.git.enable;
+          assert builtins.readFile home-manager.users.sam.home.note == "Hello from Sam\n";
           assert environment.etc.greeting.text == "Hello from laptop";
           assert nixpkgs.lib.all (name: builtins.elem system.pkgs.${name} environment.systemPackages) [
             "hello"

@@ -298,46 +298,56 @@ let
     builtins.unsafeDiscardStringContext (block "" options.fields);
 
   # Turns a config that was checked against the template into option definitions.
+  # `origins` says which of the `files` sets each value, as `sealconf --origins` does.
   # Leaves out objects that the config does not mention, because `{ }` can mean
   # something else to an option than not setting it.
   convert =
     {
       pkgs,
-      directory,
-      # Applied to the value of every option.
-      define ? lib.id,
+      # The paths of the config and the files that it imports.
+      files,
+      # Applied to the value of every option, after the file that sets it.
+      define ? _: value: value,
     }:
-    options:
+    options: config: origins:
     let
+      file = lib.elemAt files;
       resolve =
-        path: name:
+        file: path: name:
         if lib.hasPrefix "/" name then
           name
         else if lib.hasPrefix "./" name || lib.hasPrefix "../" name then
-          directory + "/${name}"
+          dirOf file + "/${name}"
         else
           lib.attrByPath (lib.splitString "." name)
             (throw "`${lib.showOption path}`: there is no package `${name}`; a file's path must start with `/`, `./` or `../`")
             pkgs;
       go =
-        define: path: field: found:
+        define: path: field: found: origin:
         if field.kind == "object" then
           lib.filterAttrs (n: v: field.fields.${n}.kind == "value" || v != { }) (
-            lib.mapAttrs (n: go define (path ++ [ n ]) field.fields.${n}) found
+            lib.mapAttrs (n: v: go define (path ++ [ n ]) field.fields.${n} v origin.${n}) found
           )
         else if field.kind == "collection" then
-          lib.mapAttrs (n: go define (path ++ [ n ]) field.item) found
+          lib.mapAttrs (n: v: go define (path ++ [ n ]) field.item v origin.${n}) found
         else if field.kind == "list" then
           # The list is one definition, which covers everything in its items.
-          define (lib.imap0 (i: go lib.id (path ++ [ (toString i) ]) (field // { kind = "object"; })) found)
+          define (file origin.file) (
+            lib.imap0 (
+              i: v:
+              go (_: value: value) (path ++ [ (toString i) ]) (field // { kind = "object"; }) v (
+                lib.elemAt origin.items i
+              )
+            ) found
+          )
         else if !field.reference then
-          define found
+          define (file origin) found
         else if field.list then
-          define (map (resolve path) found)
+          define (file origin) (map (resolve (file origin) path) found)
         else
-          define (resolve path found);
+          define (file origin) (resolve (file origin) path found);
     in
-    go define [ ] options;
+    go define [ ] options config origins;
 in
 {
   inherit convert;

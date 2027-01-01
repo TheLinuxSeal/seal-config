@@ -46,25 +46,25 @@ let
 
       load =
         file:
-        tools.convert
-          {
-            inherit pkgs;
-            directory = dirOf file;
-            # Lets error messages name the file.
-            define =
-              value:
-              lib.mkDefinition {
-                file = toString file;
-                inherit value;
-              };
-          }
-          described
-          (
-            packages.${cfg.system}.sealconf.load {
-              inherit template;
-              config = file;
-            }
-          );
+        let
+          loaded = packages.${cfg.system}.sealconf.load {
+            inherit template;
+            config = file;
+            origins = true;
+          };
+        in
+        tools.convert {
+          inherit pkgs;
+          # The first is the config itself. The others are relative to it.
+          files = [ file ] ++ map (name: dirOf file + "/${name}") (lib.tail loaded.files);
+          # Lets error messages name the file.
+          define =
+            file: value:
+            lib.mkDefinition {
+              file = toString file;
+              inherit value;
+            };
+        } described loaded.config loaded.origins;
       files = map load cfg.src;
 
       # NixOS has to know which groups of options this module sets before it can find out

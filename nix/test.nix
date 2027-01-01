@@ -142,13 +142,15 @@ let
           x = 1;
           package = "HELLO";
         }
-        { }
+        { package = /config/item; }
         { inner = [ { z = 2; } ]; }
       ];
       routes.a = [ { to = "b"; } ];
       routes.none = [ ];
       users.a.shell = "HELLO";
       users.b = { };
+      # Relative to the file that it is in.
+      users.c.shell = /config/other/shell;
     };
   };
   found = {
@@ -160,7 +162,10 @@ let
             hello = "HELLO";
             set.inner = "INNER";
           };
-          directory = /config;
+          files = [
+            /config/main.slcf
+            /config/other/part.slcf
+          ];
         }
         described
         {
@@ -179,7 +184,10 @@ let
               package = "hello";
               empty = { };
             }
-            { empty = { }; }
+            {
+              package = "../item";
+              empty = { };
+            }
             {
               inner = [ { z = 2; } ];
               empty = { };
@@ -193,6 +201,57 @@ let
             nested = { };
           };
           users.b.nested = { };
+          users.c = {
+            shell = "./shell";
+            nested = { };
+          };
+          words = { };
+        }
+        {
+          bool = 0;
+          file = 0;
+          package = 0;
+          packages = 0;
+          package-or-text = 0;
+          objects = {
+            file = 0;
+            items = [
+              {
+                x = 0;
+                package = 0;
+                empty = { };
+              }
+              {
+                package = 1;
+                empty = { };
+              }
+              {
+                inner = {
+                  file = 0;
+                  items = [ { z = 0; } ];
+                };
+                empty = { };
+              }
+            ];
+          };
+          routes.a = {
+            file = 0;
+            items = [ { to = 0; } ];
+          };
+          routes.none = {
+            file = 0;
+            items = [ ];
+          };
+          empty = { };
+          users.a = {
+            shell = 0;
+            nested = { };
+          };
+          users.b.nested = { };
+          users.c = {
+            shell = 1;
+            nested = { };
+          };
           words = { };
         };
   };

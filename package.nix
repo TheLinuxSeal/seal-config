@@ -7,6 +7,8 @@
 let
   cargo = lib.importTOML ./Cargo.toml;
 
+  copyWithImports = import ./nix/imports.nix { inherit lib; };
+
   extensions = {
     compiled = "slcfc";
     json = "json";
@@ -41,18 +43,25 @@ rustPlatform.buildRustPackage (finalAttrs: {
         config,
         format ? "compiled",
         name ? "config.${extensions.${format}}",
+        # Whether to add which file sets each value; see `sealconf --help`.
+        origins ? false,
       }:
       runCommand name { nativeBuildInputs = [ finalAttrs.finalPackage ]; } ''
-        sealconf build ${template} ${config} -f ${format} -o $out
+        sealconf build ${template} ${lib.escapeShellArg (copyWithImports config)} \
+          -f ${format} ${lib.optionalString origins "--origins"} -o $out
       '';
 
     # Reads a config as a Nix value. This builds the config while Nix evaluates,
     # which some setups turn off (`allow-import-from-derivation`).
     load =
-      { template, config }:
+      {
+        template,
+        config,
+        origins ? false,
+      }:
       import (
         finalAttrs.passthru.compile {
-          inherit template config;
+          inherit template config origins;
           format = "nix";
         }
       );

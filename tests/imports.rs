@@ -485,9 +485,52 @@ fn program() {
         "main/m.slcf:1:1: cannot import `./sub`: it is not a file\n"
     );
 
+    write(
+        "t.slcft",
+        "u8 a; u8 b; u8 c = 0; obj[] d { u8 x; u8 y = 1; } obj e {}",
+    );
+    write("main/sub/o.slcf", "a = 1; b = 2; import(\"./none.slcf\");");
+    write("main/sub/none.slcf", "");
+    write("x.slcf", "x = 3;");
+    write(
+        "main/m.slcf",
+        "import(\"./sub/o.slcf\"); d = [{ x = 1; }, import(\"../x.slcf\")];",
+    );
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_sealconf"))
+        .current_dir(&folder)
+        .args(["build", "t.slcft", "main/m.slcf", "--origins", "-f", "yaml"])
+        .output()
+        .unwrap();
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(
+        text.split_once('\n').unwrap().1,
+        "config:
+  a: 1
+  b: 2
+  c: 0
+  d:
+    - x: 1
+      \"y\": 1
+    - x: 3
+      \"y\": 1
+  e: {}
+files: [\"m.slcf\", \"sub/o.slcf\", \"sub/none.slcf\", \"../x.slcf\"]
+origins:
+  a: 1
+  b: 1
+  d:
+    file: 0
+    items:
+      - x: 0
+      - x: 3
+  e: {}
+"
+    );
+
     #[cfg(unix)]
     {
         // Links lead to the same file, and imports are relative to the real one.
+        write("t.slcft", "u8 a; u8 b; u8 c = 0;");
         write("main/sub/é b.slcf", "a = 1; import(\"../../c.slcf\");");
         write("c.slcf", "b = 2;");
         write(

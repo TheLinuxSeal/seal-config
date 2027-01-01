@@ -26,7 +26,7 @@ pub use files::{ConfigFile, ConfigFiles, Imported, MAX_IMPORT_DEPTH, read_import
 pub use outline::Outline;
 pub use output::{FORMAT_VERSION, to_compiled};
 pub use parser::{MAX_NESTING, parse_config, parse_template};
-pub use tree::{Node, check_template, resolve};
+pub use tree::{Node, check_template, resolve, resolve_with_origins};
 pub use types::Data;
 
 /// The fields of an object with their names, in order.
@@ -56,8 +56,17 @@ pub fn load_files(
     template: &str,
     config: &ConfigFiles,
 ) -> std::result::Result<Node, Vec<Diagnostic>> {
+    load_with_origins(template, config).map(|(root, _)| root)
+}
+
+/// Like [`load_files`], and also gives the file of each value; see
+/// [`resolve_with_origins`].
+pub fn load_with_origins(
+    template: &str,
+    config: &ConfigFiles,
+) -> std::result::Result<(Node, Node), Vec<Diagnostic>> {
     let template = parse_template(template).map_err(|e| vec![Source::Template.error(e)])?;
-    resolve(&template, config)
+    resolve_with_origins(&template, config)
 }
 
 /// Compiles a template and a config without imports into the text of a compiled file.

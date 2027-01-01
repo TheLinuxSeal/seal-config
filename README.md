@@ -62,6 +62,24 @@ game.slcf:2:34: `profiles.small.render_distance`: 300 does not fit in `u8` (0 to
 game.slcf:6:22: `profiles."My Profile".graphics_level`: 7 is outside the range 0..3
 ```
 
+## Several files
+
+A config can import others, to split it up or to share parts of it:
+
+```
+// game.slcf
+import("./graphics.slcf");                       // adds to the top level
+profiles.small = import("./profiles/small.slcf");
+profiles.[large, "My Profile"] = {
+    import("./profiles/shared.slcf");            // adds to both profiles
+    render_distance = 32;
+}
+```
+
+Paths start with `./` or `../`, and are relative to the file that contains the import.
+An import never overrides anything: setting the same field in two files is an error that
+names both.
+
 ## Install
 
 Download `sealconf` for Linux, Windows or macOS from the
@@ -125,7 +143,8 @@ in {
 }
 ```
 
-A mistake in the config stops the build. `load` builds the config while Nix evaluates,
+Both also read the files that the config imports. A mistake in the config stops the
+build. `load` builds the config while Nix evaluates,
 which needs `allow-import-from-derivation`; that is on by default. There is also
 `overlays.default`, which adds `pkgs.sealconf`.
 
@@ -174,9 +193,14 @@ always matches them. NixOS merges the files with each other and with your Nix mo
 in the usual way, and any module can add files to `seal-config.src`.
 
 - **Packages** are written as text, such as `"git"`. So are files: a path that starts
-  with `./` or `../` is relative to the config, and the file is copied to the Nix store.
+  with `./` or `../` is relative to the file it is written in, and what it leads to is
+  copied to the Nix store.
+- **Imports** work as in any config. In a flake, Git has to know the imported files too,
+  so `git add` new ones.
 - **Names** that contain a hyphen need quotes: `services."acme-dns".enable = true;`.
-- **Lists** that are set in several files or modules are joined, as NixOS always does.
+- **Lists** that are set in several files of `seal-config.src` or in Nix modules are
+  joined, as NixOS always does. A file and everything that it imports count as one
+  config, where a list can be set only once.
 - **Some options cannot be set** from Seal Config: options without a fixed type, such as
   `boot.kernelPackages` and `services.openssh.hostKeys`, and options that mix types, such
   as text and numbers. Set those in a Nix module. An option also cannot be set to `null`.
@@ -222,7 +246,12 @@ Then set its options in the same files. The name needs quotes because of the hyp
 }
 ```
 
-The users must also exist in NixOS, like `users.users.sam` above.
+The users must also exist in NixOS, like `users.users.sam` above. Each user can have a
+file of their own:
+
+```
+"home-manager".users.sam = import("./people/sam.slcf");
+```
 
 Many programs have a `settings` option without a fixed type, such as
 `programs.git.settings`. Set those, and `home.sessionVariables`, in a Nix module. Both
