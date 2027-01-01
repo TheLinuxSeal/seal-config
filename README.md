@@ -235,6 +235,19 @@ in the usual way, and any module can add files to `seal-config.src`.
 - **On ARM**, set `seal-config.system = "aarch64-linux";`.
 - The config is built while Nix evaluates, like `load` above.
 
+The module does not install the `sealconf` command, which editors need. To install it, add
+the overlay in a Nix module:
+
+```nix
+{ nixpkgs.overlays = [ seal-config.overlays.default ]; }
+```
+
+Then it is a package like any other, also in your Seal Config files:
+
+```
+environment.systemPackages = ["sealconf", "git"];
+```
+
 For suggestions, descriptions and error checking in your editor, put the template next
 to the config, with the same name. Run this again after updating NixOS:
 
