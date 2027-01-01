@@ -201,22 +201,12 @@ in the usual way, and any module can add files to `seal-config.src`.
 - **Lists** that are set in several files of `seal-config.src` or in Nix modules are
   joined, as NixOS always does. A file and everything that it imports count as one
   config, where a list can be set only once.
-- **Some options cannot be set** from Seal Config: options without a fixed type, such as
-  `boot.kernelPackages` and `services.openssh.hostKeys`, and options that mix types, such
-  as text and numbers. Set those in a Nix module. An option also cannot be set to `null`.
-- **Some options accept fields that NixOS does not declare**, such as most `settings` and
-  the profiles of NetworkManager. Seal Config reports those as unknown fields, so set them
-  in a Nix module too. Both can configure the same profile:
-
-  ```nix
-  {
-    networking.networkmanager.ensureProfiles.profiles.home = {
-      connection.interface-name = "eth0";
-      ipv4.method = "auto";
-    };
-  }
-  ```
-
+- **Settings that NixOS does not declare** work too, such as most `settings` and the
+  profiles of NetworkManager. Only NixOS checks their values, and a typo in a name can go
+  unnoticed. Text in them stays text: it does not become a package or a file.
+- **Some options cannot be set** from Seal Config, because they need Nix code, such as
+  `boot.kernelPackages`. Set those in a Nix module. Options also cannot be set to `null`,
+  and one that accepts both a plain value and a block only accepts the block.
 - **Options from other modules**, your own or another flake's, work after you also list
   the modules that declare them: `seal-config.modules = [ ./my-desktop.nix ];`.
 - **Home Manager** is such a module, see [below](#home-manager).
@@ -266,9 +256,7 @@ file of their own:
 "home-manager".users.sam = import("./people/sam.slcf");
 ```
 
-Many programs have a `settings` option without a fixed type, such as
-`programs.git.settings`. Set those, and `home.sessionVariables`, in a Nix module. Both
-can configure the same user:
+Nix modules can configure the same user:
 
 ```nix
 { home-manager.users.sam.programs.git.settings.user.name = "Sam"; }

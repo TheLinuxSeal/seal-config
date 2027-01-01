@@ -15,3 +15,8 @@ users.users.sam = {
     shell = "zsh";
 }
 system.stateVersion = "26.11";
+networking.networkmanager.ensureProfiles.profiles.home = {
+    connection = { id = "home"; type = "ethernet"; "interface-name" = "eth0"; }
+    ipv4.method = "auto";
+}
+boot.kernel.sysctl."net.ipv4.ip_forward" = true;

@@ -4,10 +4,13 @@
 let
   # What a template says about an option, or null if a template cannot describe it:
   #   { kind = "value"; type; list; range; reference; note; }
-  #   { kind = "object"; fields; }
+  #   { kind = "object"; fields; rest; whole; }
   #   { kind = "collection"; item; }
   #   { kind = "list"; fields; } for a list of objects
   # A `reference` is a string that names a package or a file; see `convert`.
+  # `rest` describes the other fields that an object accepts, or is null. It is a value
+  # that is also `deep` if they can be nested to any depth. An object is `whole` if NixOS
+  # does not declare its fields, so that it is a single definition.
   value = type: {
     kind = "value";
     inherit type;
@@ -91,6 +94,125 @@ let
         null;
   };
 
+  anything = value "any";
+  open = rest: {
+    kind = "object";
+    fields = { };
+    inherit rest;
+    whole = true;
+  };
+
+  # Whether a type accepts plain values, and how deep its blocks are: 0 for no blocks, 1
+  # for blocks of plain values, 2 for any depth. Less precise than `describeType`, but it
+  # knows more types. Types can contain themselves, so this only looks two levels deep.
+  accepts =
+    let
+      nothing = {
+        values = false;
+        blocks = 0;
+      };
+      values = nothing // {
+        values = true;
+      };
+      go =
+        level: type:
+        let
+          inherit (type) name;
+          nested = type.nestedTypes or { };
+          left = go level nested.left;
+          right = go level nested.right;
+          final = go level nested.finalType;
+          element = go (level + 1) nested.elemType;
+        in
+        if name == "enum" then
+          if lib.any (x: lib.isAttrs x || lib.isList x) type.functor.payload.values then nothing else values
+        else if
+          simple ? ${name}
+          || lib.hasPrefix "strMatching " name
+          || lib.elem name [
+            "sysctl option value"
+            "sysfs value"
+            "systemd option"
+            "udevValue"
+          ]
+        then
+          values
+        else if name == "nullOr" || name == "unique" then
+          go level nested.elemType
+        else if name == "either" then
+          {
+            values = left.values || right.values;
+            blocks = lib.max left.blocks right.blocks;
+          }
+        else if name == "coercedTo" then
+          if final != nothing then final else go level nested.coercedType
+        else if name == "listOf" then
+          if level >= 2 || element != nothing then values else nothing
+        else if name == "attrsOf" || name == "lazyAttrsOf" then
+          if level >= 2 then
+            nothing // { blocks = 2; }
+          else if element == nothing then
+            nothing
+          else
+            nothing // { blocks = if element.blocks == 0 then 1 else 2; }
+        else if
+          lib.elem name [
+            "attrs"
+            "anything"
+            "unspecified"
+            "submodule"
+          ]
+        then
+          nothing // { blocks = 2; }
+        else
+          nothing;
+    in
+    go 0;
+
+  # Describes a type without exact types for its fields.
+  loosely =
+    type:
+    let
+      found = accepts type;
+    in
+    if found.blocks > 0 then
+      open (anything // { deep = found.blocks == 2; })
+    else if found.values then
+      anything
+    else
+      null;
+
+  # What a submodule accepts besides its options.
+  rest =
+    depth: type:
+    let
+      inherit (type) name;
+      element = type.nestedTypes.elemType;
+      exact = describeType (depth + 1) element;
+      inside = accepts element;
+      whole = accepts type;
+    in
+    if name == "nullOr" || name == "unique" then
+      rest depth element
+    else if name == "attrsOf" || name == "lazyAttrsOf" then
+      if inside.blocks > 0 then
+        anything // { deep = true; }
+      else if exact != null && exact.kind == "value" then
+        exact // { deep = false; }
+      else if inside.values then
+        anything // { deep = false; }
+      else
+        null
+    else if whole.blocks > 0 then
+      anything
+      // {
+        deep = whole.blocks == 2;
+        # This type does not understand definitions inside it.
+        bare = name == "attrs";
+      }
+    else
+      null;
+
   # A type that accepts either of two others. A field has one type, so options that
   # mix, for example, text and numbers cannot be described.
   either =
@@ -130,10 +252,23 @@ let
   describeType =
     depth: type:
     let
+      exact = describeExactly depth type;
+    in
+    if depth > maxDepth then
+      null
+    else if exact != null then
+      exact
+    else
+      loosely type;
+
+  describeExactly =
+    depth: type:
+    let
       inherit (type) name;
       nested = type.nestedTypes or { };
       inside = describeType (depth + 1);
       element = inside nested.elemType;
+      exactElement = describeExactly (depth + 1) nested.elemType;
     in
     if depth > maxDepth then
       null
@@ -142,21 +277,38 @@ let
     else if lib.hasPrefix "strMatching " name then
       string
     else if name == "nullOr" || name == "unique" then
-      element
+      exactElement
     else if name == "listOf" then
-      if element != null && element.kind == "value" && !element.list && element.range == null then
-        element // { list = true; }
-      else if element != null && element.kind == "object" then
+      if exactElement != null && exactElement.kind == "value" && !exactElement.list then
+        exactElement
+        // {
+          list = true;
+          range = null;
+        }
+      else if exactElement != null && exactElement.kind == "object" then
         {
           kind = "list";
-          inherit (element) fields;
+          inherit (exactElement) fields rest;
         }
       else
         null
     else if name == "attrsOf" || name == "lazyAttrsOf" then
-      # A collection's items cannot be collections themselves.
-      if element == null || element.kind == "collection" then
+      if element == null then
         null
+      # A collection's items cannot be collections themselves.
+      else if element.kind == "collection" then
+        {
+          kind = "collection";
+          item = open (
+            if element.item.kind == "value" then
+              element.item // { deep = false; }
+            else
+              anything // { deep = true; }
+          );
+        }
+      # Some keys can have values and others blocks.
+      else if exactElement == null && (accepts nested.elemType).values && element.kind == "object" then
+        open (anything // { deep = true; })
       else
         {
           kind = "collection";
@@ -168,20 +320,23 @@ let
       if isSet nested.left || isSet nested.right then
         null
       else
-        either (inside nested.left) (inside nested.right)
+        either (describeExactly (depth + 1) nested.left) (describeExactly (depth + 1) nested.right)
     else if name == "coercedTo" then
       let
-        final = inside nested.finalType;
+        final = describeExactly (depth + 1) nested.finalType;
       in
-      if final != null then final else inside nested.coercedType
+      if final != null then final else describeExactly (depth + 1) nested.coercedType
     else if name == "submodule" then
-      describe (depth + 1) (removeAttrs (type.getSubOptions [ "<name>" ]) [ "_freeformOptions" ])
+      describeFields (depth + 1) (
+        if nested ? freeformType then rest depth nested.freeformType else null
+      ) (removeAttrs (type.getSubOptions [ "<name>" ]) [ "_freeformOptions" ])
     else
       null;
 
   # Describes a set of options, or one option.
+  # `group` is what other fields a set of options accepts.
   describe =
-    depth: options:
+    depth: group: options:
     if lib.isOption options then
       let
         visible = options.visible or true;
@@ -209,18 +364,25 @@ let
       else
         found // { option = options; }
     else
-      let
-        fields = lib.filterAttrs (_: field: field != null) (
-          lib.mapAttrs (_: describe depth) (removeAttrs options [ "_module" ])
-        );
-      in
-      if fields == { } then
-        null
-      else
-        {
-          kind = "object";
-          inherit fields;
-        };
+      describeFields depth group options;
+
+  describeFields =
+    depth: rest: options:
+    let
+      # Fields of a set of options inside a submodule count as fields of the submodule.
+      group = if rest != null && rest.deep then rest else null;
+      fields = lib.filterAttrs (_: field: field != null) (
+        lib.mapAttrs (_: describe depth group) (removeAttrs options [ "_module" ])
+      );
+    in
+    if fields == { } && rest == null then
+      null
+    else
+      {
+        kind = "object";
+        inherit fields rest;
+        whole = false;
+      };
 
   reserved = [
     "local"
@@ -281,18 +443,26 @@ let
         if field.kind == "value" then
           "${start}${field.type}${list}? ${path}${range};\n"
         else if field.kind == "object" then
-          "${start}obj ${path} {\n${block "${indent}  " field.fields}${indent}}\n"
+          "${start}obj ${path} {\n${body indent field}${indent}}\n"
         else if field.kind == "list" then
-          "${start}obj[]? ${path} {\n${block "${indent}  " field.fields}${indent}}\n"
+          "${start}obj[]? ${path} {\n${body indent field}${indent}}\n"
         else
           item indent start "${path}.[*]" field.item;
       # The items of a collection. The comment belongs to the collection.
       item =
         indent: start: path: found:
         if found.kind == "object" then
-          "${start}obj ${path} {\n${block "${indent}  " found.fields}${indent}}\n"
+          "${start}obj ${path} {\n${body indent found}${indent}}\n"
         else
           start + lib.removePrefix indent (field indent path (removeAttrs found [ "option" ]));
+      body =
+        indent:
+        { fields, rest, ... }:
+        block "${indent}  " fields
+        + lib.optionalString (rest != null) (
+          "${indent}  ${rest.type}${lib.optionalString rest.list "[]"} "
+          + "${if rest.deep then "[**]" else "[*]"};\n"
+        );
       block = indent: fields: lib.concatStrings (lib.mapAttrsToList (n: field indent (key n)) fields);
     in
     builtins.unsafeDiscardStringContext (block "" options.fields);
@@ -311,7 +481,22 @@ let
     }:
     options: config: origins:
     let
-      file = lib.elemAt files;
+      # Something that only NixOS checks can come from several files. Then this names one of
+      # them.
+      index =
+        origin:
+        if lib.isInt origin then
+          origin
+        else
+          lib.findFirst lib.isInt null (
+            map index (if lib.isList origin then origin else lib.attrValues origin)
+          );
+      file =
+        origin:
+        let
+          found = index origin;
+        in
+        lib.elemAt files (if found == null then 0 else found);
       resolve =
         file: path: name:
         if lib.hasPrefix "/" name then
@@ -322,12 +507,43 @@ let
           lib.attrByPath (lib.splitString "." name)
             (throw "`${lib.showOption path}`: there is no package `${name}`; a file's path must start with `/`, `./` or `../`")
             pkgs;
+      plain = _: value: value;
+      # One definition for each file that sets some of these fields. Marking each field
+      # would confuse types that check all of them at once.
+      together =
+        define: found: origin: convert:
+        let
+          names = lib.groupBy (n: toString (file origin.${n})) (lib.attrNames found);
+          definition =
+            names:
+            define (file origin.${lib.head names}) (lib.genAttrs names (n: convert n found.${n} origin.${n}));
+          definitions = map definition (lib.attrValues names);
+        in
+        if found == { } then
+          { }
+        else if lib.length definitions == 1 then
+          lib.head definitions
+        else
+          lib.mkMerge definitions;
       go =
         define: path: field: found: origin:
-        if field.kind == "object" then
-          lib.filterAttrs (n: v: field.fields.${n}.kind == "value" || v != { }) (
-            lib.mapAttrs (n: v: go define (path ++ [ n ]) field.fields.${n} v origin.${n}) found
+        if field.kind == "object" && field.whole then
+          together define found origin (n: go plain (path ++ [ n ]) field.rest)
+        else if field.kind == "object" then
+          lib.filterAttrs (n: v: !(field.fields ? ${n}) || field.fields.${n}.kind == "value" || v != { }) (
+            lib.mapAttrs (
+              n: v:
+              let
+                known = field.fields ? ${n};
+                bare = !known && field.rest.bare or false;
+              in
+              go (if bare then plain else define) (path ++ [ n ]) (
+                if known then field.fields.${n} else field.rest
+              ) v origin.${n}
+            ) found
           )
+        else if field.kind == "collection" && (field.item.kind == "value" || field.item.whole or false) then
+          together define found origin (n: go plain (path ++ [ n ]) field.item)
         else if field.kind == "collection" then
           lib.mapAttrs (n: v: go define (path ++ [ n ]) field.item v origin.${n}) found
         else if field.kind == "list" then
@@ -335,9 +551,13 @@ let
           define (file origin.file) (
             lib.imap0 (
               i: v:
-              go (_: value: value) (path ++ [ (toString i) ]) (field // { kind = "object"; }) v (
-                lib.elemAt origin.items i
-              )
+              go plain (path ++ [ (toString i) ]) (
+                field
+                // {
+                  kind = "object";
+                  whole = false;
+                }
+              ) v (lib.elemAt origin.items i)
             ) found
           )
         else if !field.reference then
@@ -351,7 +571,7 @@ let
 in
 {
   inherit convert;
-  describe = describe 0;
+  describe = describe 0 null;
   template = render false;
   documentedTemplate = render true;
 }

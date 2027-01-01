@@ -747,8 +747,8 @@ file is also shown at the import.
 
 ## 13. Proposed: undeclared fields
 
-The compiler and the exports support this. The new function of the readers, the editors
-and the NixOS module do not yet; once they do, this moves into the sections above.
+The compiler, the exports and the NixOS module support this. The readers and the editors
+do not yet; once they do, this moves into the sections above.
 
 Some applications accept settings that they do not know, for example to pass them on to
 another program. In NixOS, most `settings` options are like this. Two additions let a
@@ -840,7 +840,8 @@ look through unknown fields, each needs two additions:
 
 - Options that accept undeclared fields get a statement with `[*]` or `[**]`. Options that
   mix types, such as text and numbers, become `any?`. NixOS still checks the values.
-- Strings in these fields stay text. They are not turned into packages, and a path such as
+- Options that accept any data, or both plain values and blocks, become objects with
+  `any [**];`, because nearly all of them are used with blocks.
+- Strings in `any` fields stay text. They are not turned into packages, and a path such as
   `"./key.txt"` is not resolved, because nothing says what the text means.
-- Options that need a function or other Nix code still need a Nix module. So do `null`, and
-  the few declared options that accept either a plain value or a block.
+- Options that need a function or other Nix code still need a Nix module, as does `null`.

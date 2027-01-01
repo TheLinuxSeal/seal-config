@@ -110,6 +110,16 @@
           assert import ./nix/test.nix { inherit (nixpkgs) lib; };
           assert networking.hostName == "laptop";
           assert
+            networking.networkmanager.ensureProfiles.profiles.home == {
+              connection = {
+                id = "home";
+                type = "ethernet";
+                interface-name = "eth0";
+              };
+              ipv4.method = "auto";
+            };
+          assert system.config.boot.kernel.sysctl."net.ipv4.ip_forward";
+          assert
             map (x: "${x.address}/${toString x.prefixLength}") networking.interfaces.eth0.ipv4.addresses == [
               "192.168.1.10/24"
               "10.0.0.5/8"

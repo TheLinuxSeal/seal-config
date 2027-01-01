@@ -58,10 +58,32 @@ let
             description = "First line.\n\nLast line.";
           };
 
-          # Left out of the template.
+          # NixOS checks these itself.
           mixed = option (types.either types.int types.str);
           sets = option (types.listOf (types.attrsOf types.int));
           anything = option types.anything;
+          json = option types.json;
+          ini = option (types.attrsOf (types.attrsOf types.int));
+          atoms = option (types.attrsOf (types.nullOr (types.either types.int types.str)));
+          small = option (types.listOf (types.ints.between 1 5));
+          open = option (
+            types.submodule {
+              freeformType = types.attrsOf types.anything;
+              options.level = option types.int;
+              options.group.known = option types.package;
+            }
+          );
+          open-text = option (
+            types.submodule {
+              freeformType = types.attrsOf types.path;
+              options.group.known = option types.int;
+            }
+          );
+          open-attrs = option (types.submodule { freeformType = types.attrs; });
+
+          # Left out of the template.
+          function = option (types.functionTo types.str);
+          raw = option types.raw;
           hidden = mkOption {
             type = types.int;
             visible = false;
@@ -86,6 +108,10 @@ let
 
   expected = {
     template = ''
+      obj anything {
+        any [**];
+      }
+      any? atoms.[*];
       bool? "bool";
       i64? count in 0..9223372036854775807;
       i64? documented;
@@ -93,7 +119,14 @@ let
         string? unused;
       }
       string? file;
+      obj ini.[*] {
+        i64 [*];
+      }
+      obj json {
+        any [**];
+      }
       string? maybe;
+      any? mixed;
       string? mode;
       i64? nice in -20..19;
       obj[]? objects {
@@ -107,6 +140,23 @@ let
         i64? x;
       }
       string[]? "one-or-more";
+      obj open {
+        obj group {
+          string? known;
+          any [**];
+        }
+        i64? level;
+        any [**];
+      }
+      obj "open-attrs" {
+        any [**];
+      }
+      obj "open-text" {
+        obj group {
+          i64? known;
+        }
+        string [*];
+      }
       string? package;
       string? "package-or-text";
       string[]? packages;
@@ -116,6 +166,8 @@ let
       obj[]? routes.[*] {
         string? to;
       }
+      any? sets;
+      i64[]? small;
       obj users.[*] {
         obj nested {
           i64? x;
@@ -151,6 +203,24 @@ let
       users.b = { };
       # Relative to the file that it is in.
       users.c.shell = /config/other/shell;
+      mixed = 5;
+      json.a.b = [ { file = "hello"; } ];
+      # The fields come from two files.
+      atoms._type = "merge";
+      atoms.contents = [
+        { a = 1; }
+        { b = "./b"; }
+      ];
+      ini.a.x = 1;
+      ini.b = { };
+      open = {
+        group.known = "HELLO";
+        group.other = "hello";
+        more.x = "./x";
+        none = { };
+      };
+      open-text.x = /config/other/x;
+      open-attrs.a = 1;
     };
   };
   found = {
@@ -206,6 +276,24 @@ let
             nested = { };
           };
           words = { };
+          mixed = 5;
+          anything = { };
+          json.a.b = [ { file = "hello"; } ];
+          atoms = {
+            a = 1;
+            b = "./b";
+          };
+          ini.a.x = 1;
+          ini.b = { };
+          open = {
+            group.known = "hello";
+            group.other = "hello";
+            more.x = "./x";
+            none = { };
+          };
+          open-text.x = "./x";
+          open-text.group = { };
+          open-attrs.a = 1;
         }
         {
           bool = 0;
@@ -253,6 +341,27 @@ let
             nested = { };
           };
           words = { };
+          mixed = 0;
+          anything = { };
+          json.a.b = {
+            file = 1;
+            items = [ { file = 1; } ];
+          };
+          atoms = {
+            a = 0;
+            b = 1;
+          };
+          ini.a.x = 0;
+          ini.b = { };
+          open = {
+            group.known = 0;
+            group.other = 1;
+            more.x = 0;
+            none = { };
+          };
+          open-text.x = 1;
+          open-text.group = { };
+          open-attrs.a = 0;
         };
   };
   comment = ''
