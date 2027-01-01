@@ -131,10 +131,17 @@ pub struct Rest {
     pub deep: bool,
 }
 
+impl Rest {
+    /// What stands for the names in a template.
+    pub fn brackets(&self) -> &'static str {
+        if self.deep { "[**]" } else { "[*]" }
+    }
+}
+
 /// As in a template.
 impl std::fmt::Display for Rest {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        write!(f, "{} [{}]", self.ty, if self.deep { "**" } else { "*" })
+        write!(f, "{} {}", self.ty, self.brackets())
     }
 }
 

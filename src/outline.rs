@@ -1,7 +1,7 @@
 //! What a template declares, for editors to describe and suggest.
 
 use crate::assist::{Definition, definitions};
-use crate::ast::{ExprKind, ValueType};
+use crate::ast::{ExprKind, Rest, ValueType};
 use crate::lexer::{Tok, Token, comments, lex};
 use crate::parser::parse_template;
 use crate::tree::{NodeKind, ROOT, Tree, template_tree};
@@ -31,6 +31,8 @@ pub(crate) enum ShapeKind {
     Object {
         children: Vec<Shape>,
         collection: bool,
+        /// What it accepts besides its declared fields, and where the template says so.
+        rest: Option<(Rest, Pos)>,
     },
     /// A list of objects.
     List {
@@ -70,9 +72,11 @@ fn shape(tree: &Tree, id: usize, source: &Source) -> Shape {
         NodeKind::Object {
             children,
             collection,
+            rest,
         } => ShapeKind::Object {
             children: children.iter().map(|&id| shape(tree, id, source)).collect(),
             collection: *collection,
+            rest: *rest,
         },
         NodeKind::Value {
             ty,
@@ -104,6 +108,7 @@ fn shape(tree: &Tree, id: usize, source: &Source) -> Shape {
         NodeKind::List { any: None, .. } | NodeKind::Broken => ShapeKind::Object {
             children: Vec::new(),
             collection: false,
+            rest: None,
         },
     };
     Shape {

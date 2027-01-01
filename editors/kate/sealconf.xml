@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE language>
-<language name="Seal Config" section="Configuration" version="4" kateversion="5.62"
+<language name="Seal Config" section="Configuration" version="5" kateversion="5.62"
           extensions="*.slcft;*.slcf;*.slcfc" casesensitive="1"
           author="TheLinuxSeal" license="MIT">
   <highlighting>
@@ -35,6 +35,7 @@
         <Detect2Chars attribute="Comment" context="BlockComment" char="/" char1="*" beginRegion="Comment"/>
         <DetectChar attribute="String" context="String" char="&quot;"/>
         <keyword attribute="Type" context="#stay" String="types"/>
+        <RegExpr attribute="Type" context="#stay" String="\bany(?=\s*[?\[&quot;]|\s+(?!in\b)[A-Za-z_])"/>
         <keyword attribute="Keyword" context="#stay" String="keywords"/>
         <keyword attribute="Constant" context="#stay" String="constants"/>
         <RegExpr attribute="Variable" context="#stay" String="\$key\b"/>

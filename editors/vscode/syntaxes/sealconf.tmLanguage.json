@@ -11,12 +11,13 @@
         { "include": "#import" },
         { "include": "#value" },
         { "include": "#range" },
+        { "include": "#any" },
         { "include": "#keyword" },
         { "include": "#function" },
         { "include": "#string" },
         { "include": "#punctuation" },
         { "name": "keyword.operator.assignment.sealconf", "match": "=" },
-        { "name": "keyword.operator.wildcard.sealconf", "match": "\\*" },
+        { "name": "keyword.operator.wildcard.sealconf", "match": "\\*\\*?" },
         { "name": "keyword.operator.optional.sealconf", "match": "\\?" },
         { "name": "variable.other.property.sealconf", "match": "\\b[A-Za-z_][A-Za-z0-9_]*\\b" }
       ]
@@ -53,6 +54,11 @@
     "import": {
       "name": "keyword.control.import.sealconf",
       "match": "\\bimport\\b(?=\\s*\\()"
+    },
+    "any": {
+      "comment": "`any` is also a name, so it is only a type before another name or a bracket",
+      "name": "storage.type.sealconf",
+      "match": "\\bany\\b(?=\\s*(?:\\?|\\[)|\\s+(?!in\\b)[A-Za-z_]|\\s*\")"
     },
     "range": {
       "begin": "\\bin\\b",

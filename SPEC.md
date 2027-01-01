@@ -747,8 +747,8 @@ file is also shown at the import.
 
 ## 13. Proposed: undeclared fields
 
-The compiler, the exports and the NixOS module support this. The readers and the editors
-do not yet; once they do, this moves into the sections above.
+The compiler, the exports, the NixOS module and the editors support this. The readers do
+not yet; once they do, this moves into the sections above.
 
 Some applications accept settings that they do not know, for example to pass them on to
 another program. In NixOS, most `settings` options are like this. Two additions let a

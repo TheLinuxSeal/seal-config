@@ -123,7 +123,7 @@ const TYPES: &str = "u8 u16 u32 u64 i8 i16 i32 i64 f32 f64 bool string";
 #[test]
 fn suggests_in_templates() {
     let fields = "memory profiles video volume";
-    assert_eq!(names("|", true), format!("{fields} local obj {TYPES}"));
+    assert_eq!(names("|", true), format!("{fields} local obj {TYPES} any"));
     assert_eq!(names("u8 |", true), "");
     assert_eq!(names("u8 video.|", true), "scale size");
     assert_eq!(names("profiles.[*].|", true), PROFILE);
@@ -463,13 +463,108 @@ fn knows_lists_of_objects() {
     assert_eq!(hover("routes.a|").0, "obj[]? routes.a");
 }
 
+const OPEN: &str = "
+    // Passed on to the program.
+    obj settings { u8 level = 1; any [**]; }
+    obj labels { string [*]; }
+    obj profiles.[*] { any? extra; obj inner { u8 x = 1; } any [**]; }
+    obj[] items { u8 id; bool [*]; }
+    any value;
+    obj closed { u8 x = 1; }
+";
+
+#[test]
+fn suggests_with_undeclared_fields() {
+    let outline = Outline::new(OPEN).unwrap();
+    let names = |text: &str, is_template| {
+        let (text, pos) = split(text);
+        let found = suggest(&text, pos, is_template, Some(&outline), &Mount::default());
+        let names: Vec<String> = found.into_iter().map(|s| s.name).collect();
+        names.join(" ")
+    };
+    assert_eq!(names("settings.|", false), "level");
+    assert_eq!(names("settings = { a.b = 1; |", false), "level import");
+    assert_eq!(names("settings.a.|", false), "");
+    assert_eq!(names("profiles.a.|", false), "extra inner");
+    for any in ["value = |", "settings.a = |", "settings.a.b = |"] {
+        assert!(names(any, false).starts_with("true false "), "{any}");
+    }
+    assert!(names("items = [{ a = |", false).starts_with("true false "));
+    assert!(!names("labels.a = |", false).contains("true"));
+    // A template cannot calculate with `any`, and a config can.
+    assert!(names("local u8 a = |", false).contains(" value"));
+    assert!(!names("local u8 a = |", true).contains(" value"));
+    // `any` is a type here, and a name there.
+    assert_eq!(names("any |", true), "");
+    assert_eq!(names("any settings.|", true), "level");
+    assert_eq!(names("any? settings.|", true), "level");
+    assert_eq!(names("any [**]; settings.|", true), "level");
+    assert_eq!(
+        names("obj settings { any [**]; |", true),
+        names("obj settings { |", true)
+    );
+    assert_eq!(names("u8 any = 1; settings.|", true), "level");
+}
+
+#[test]
+fn describes_undeclared_fields() {
+    let outline = Outline::new(OPEN).unwrap();
+    let hover = |text: &str, is_template| {
+        let (text, pos) = split(text);
+        let found = describe(&text, pos, is_template, Some(&outline), &Mount::default());
+        found.map(|found| (found.code, found.note))
+    };
+    let undeclared = |text: &str, code: &str| {
+        let note = "The template does not declare this name.";
+        assert_eq!(
+            hover(text, false),
+            Some((code.into(), Some(note))),
+            "{text}"
+        );
+    };
+    undeclared("settings.fo|o = 1;", "any settings.[**]");
+    undeclared("settings = { a { b.fo|o = 1; } }", "any settings.[**]");
+    undeclared("profiles.a.ip|v4.method = 1;", "any profiles.a.[**]");
+    undeclared("labels.fo|o = \"x\";", "string labels.[*]");
+    undeclared("items = [{ fo|o = true; }];", "bool [*]");
+    assert_eq!(
+        hover("sett|ings.foo = 1;", false),
+        Some(("obj settings".into(), Some("Accepts other fields too.")))
+    );
+    // Declared fields stay as they are.
+    assert_eq!(
+        hover("settings.lev|el = 1;", false),
+        Some(("u8 settings.level = 1".into(), None))
+    );
+    // These are mistakes.
+    for wrong in [
+        "clo|sed.y = 1;",
+        "closed.fo|o = 1;",
+        "labels.a.fo|o = 1;",
+        "profiles.a.inner.fo|o = 1;",
+        "settings.level.fo|o = 1;",
+        "settings.[a, b].fo|o = 1;",
+        "fo|o = 1;",
+    ] {
+        let found = hover(wrong, false);
+        assert!(found.is_none_or(|(_, note)| note.is_none()), "{wrong}");
+    }
+    assert_eq!(hover("settings.fo|o = 1;", true), None);
+
+    let (text, pos) = split("settings.a.fo|o = 1;");
+    let found = declarations(&text, pos, false, Some(&outline), &Mount::default());
+    let line: Vec<(bool, usize)> = found.iter().map(|d| (d.in_template, d.pos.line)).collect();
+    assert_eq!(line, [(true, 3)]);
+}
+
 /// Editors ask at any point of any file, so nothing may panic.
 #[test]
 fn survives_every_position() {
     let config = "profiles.[small, \"é😀\"] = { name = label(\"\\n\", 1) + $key; }\r\n\
                   local u8[] f(u8 x, u8[] y) { u8 z = [1, x]; return z.a.b; } } { ( [ a.. in 1..2 \"";
     let outline = Outline::new(TEMPLATE).unwrap();
-    for text in [TEMPLATE, config] {
+    let open = Outline::new(OPEN).unwrap();
+    for text in [TEMPLATE, config, OPEN] {
         for start in text.char_indices().map(|(index, _)| index).step_by(3) {
             let text = &text[start..];
             for (line, content) in text.split('\n').enumerate().take(2) {
@@ -479,7 +574,7 @@ fn survives_every_position() {
                         col,
                     };
                     for is_template in [false, true] {
-                        for outline in [None, Some(&outline)] {
+                        for outline in [None, Some(&outline), Some(&open)] {
                             suggest(text, pos, is_template, outline, &Mount::default());
                             describe(text, pos, is_template, outline, &Mount::default());
                             declarations(text, pos, is_template, outline, &Mount::default());

@@ -57,6 +57,9 @@ pub enum NodeKind<'a> {
     Object {
         children: Vec<usize>,
         collection: bool,
+        /// What it accepts besides the fields that the template declares, and where the
+        /// template says so.
+        rest: Option<(Rest, Pos)>,
     },
     Value {
         ty: ValueType,
@@ -479,16 +482,17 @@ impl<'a> Builder<'a, '_> {
         let rest = self.rest(&rules, key_set)?;
         let children = match key_set {
             Some(key_set) => self.collection(id, &rules, key_set, children, context)?,
-            None => self.object(id, rules, rest, children, context)?,
+            None => self.object(id, rules, rest.map(|(rest, _)| rest), children, context)?,
         };
         Ok(NodeKind::Object {
             children,
             collection,
+            rest,
         })
     }
 
     /// What the object here accepts besides its declared fields.
-    fn rest(&self, rules: &[Active], key_set: Option<&KeyList>) -> Result<Option<Rest>> {
+    fn rest(&self, rules: &[Active], key_set: Option<&KeyList>) -> Result<Option<(Rest, Pos)>> {
         let mut found: Option<(Rest, Pos)> = None;
         for active in rules {
             let RuleKind::Rest(new) = active.rule.kind else {
@@ -515,7 +519,7 @@ impl<'a> Builder<'a, '_> {
                 None => found = Some((new, pos)),
             }
         }
-        Ok(found.map(|(rest, _)| rest))
+        Ok(found)
     }
 
     /// Builds an object with ordinary fields.
@@ -599,6 +603,7 @@ impl<'a> Builder<'a, '_> {
                 ConfigKind::Object(children) if rest.deep => NodeKind::Object {
                     children: self.undeclared(id, rest, children.iter())?,
                     collection: false,
+                    rest: None,
                 },
                 ConfigKind::Object(_) => {
                     let message =
@@ -917,6 +922,7 @@ impl<'a> Builder<'a, '_> {
                 self.tree.nodes[id].kind = NodeKind::Object {
                     children,
                     collection: false,
+                    rest: None,
                 };
                 nodes.push(id);
                 continue;

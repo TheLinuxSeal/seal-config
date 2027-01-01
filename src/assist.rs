@@ -5,7 +5,7 @@
 //! there in the template's outline.
 
 use crate::Pos;
-use crate::ast::{ConfigStmt, ExprKind, Scalar, Segment as AstSegment};
+use crate::ast::{ConfigStmt, ExprKind, Rest, Scalar, Segment as AstSegment};
 use crate::builtins::{self, IMPORT};
 use crate::files::ConfigFiles;
 use crate::lexer::{Tok, Token, lex};
@@ -312,6 +312,7 @@ pub fn suggest(
             if first && !typed && is_template {
                 out.keyword("obj");
                 out.types();
+                out.keyword("any");
             }
         }
         Place::Value {
@@ -343,11 +344,15 @@ pub fn suggest(
                 }
                 return out.list;
             }
-            let scalar = target.first().and_then(|node| match &node.kind {
-                ShapeKind::Value { ty, .. } => Some(ty.scalar),
-                ShapeKind::Object { .. } | ShapeKind::List { .. } => None,
-            });
-            if matches!(scalar, None | Some(Scalar::Bool)) {
+            let ty = match target.first().map(|node| &node.kind) {
+                Some(ShapeKind::Value { ty, .. }) => Some(*ty),
+                Some(_) => None,
+                None => root
+                    .filter(|_| in_field && !is_template)
+                    .and_then(|root| find_rest(root, &field))
+                    .map(|found| found.rest.ty),
+            };
+            if ty.is_none_or(|ty| matches!(ty.scalar, Scalar::Bool | Scalar::Any)) {
                 out.keyword("true");
                 out.keyword("false");
             }
@@ -360,7 +365,11 @@ pub fn suggest(
             builtins::all().for_each(|function| out.definition(function.into()));
             if let Some(root) = root {
                 for object in enclosing(root, object) {
-                    object.children().iter().for_each(|child| out.shape(child));
+                    let children = object.children().iter();
+                    children
+                        // A template cannot calculate with a value of any type.
+                        .filter(|child| !(is_template && child.is_any()))
+                        .for_each(|child| out.shape(child));
                 }
             }
             let in_collection = |root| {
@@ -396,6 +405,13 @@ enum Meaning<'o> {
     Nodes {
         path: String,
         nodes: Vec<&'o Shape>,
+    },
+    /// A field that the template accepts without declaring it.
+    Undeclared {
+        /// The object that accepts it.
+        path: String,
+        rest: Rest,
+        pos: Pos,
     },
 }
 
@@ -451,6 +467,14 @@ fn identify<'o>(
         Place::Key { mut path, .. } => {
             path.push(Segment::Key(name.clone()));
             let nodes = find(root?, &path);
+            if nodes.is_empty() && !is_template {
+                let found = find_rest(root?, &path)?;
+                return answer(Meaning::Undeclared {
+                    path: show_from_item(&path[..found.depth]),
+                    rest: found.rest,
+                    pos: found.pos,
+                });
+            }
             (path, nodes)
         }
         Place::Value {
@@ -478,12 +502,16 @@ fn identify<'o>(
     if nodes.is_empty() {
         return None;
     }
-    // Within a list of objects, declarations start from the item.
+    let path = show_from_item(&path);
+    answer(Meaning::Nodes { path, nodes })
+}
+
+/// Shows a path. Within a list of objects, declarations start from the item.
+fn show_from_item(path: &[Segment]) -> String {
     let item = path.iter().rposition(|part| matches!(part, Segment::Item));
     let path = &path[item.map_or(0, |index| index + 1)..];
     let path: Vec<String> = path.iter().map(Segment::show).collect();
-    let path = path.join(".");
-    answer(Meaning::Nodes { path, nodes })
+    path.join(".")
 }
 
 /// Describes the name at a position.
@@ -499,6 +527,11 @@ pub fn describe(
         Meaning::Definition { definition, .. } | Meaning::BuiltIn(definition) => {
             (definition.code, None, definition.comment)
         }
+        Meaning::Undeclared { path, rest, .. } => {
+            let dot = if path.is_empty() { "" } else { "." };
+            let code = format!("{} {path}{dot}{}", rest.ty, rest.brackets());
+            (code, Some("The template does not declare this name."), None)
+        }
         Meaning::Nodes { path, nodes } => {
             let node = nodes.first()?;
             // With several keys, only show what they have in common.
@@ -506,7 +539,8 @@ pub fn describe(
             let (code, note) = match &node.kind {
                 ShapeKind::Object { .. } => {
                     let dot = if node.is_collection() { "." } else { "" };
-                    (format!("obj {path}{dot}{}", node.key_set()), None)
+                    let note = node.accepted().map(|_| "Accepts other fields too.");
+                    (format!("obj {path}{dot}{}", node.key_set()), note)
                 }
                 ShapeKind::Value { .. } | ShapeKind::List { .. } if !same => {
                     let note = "The default depends on the key.";
@@ -546,6 +580,10 @@ pub fn declarations(
 ) -> Vec<Declaration> {
     match identify(text, pos, is_template, outline, mount).map(|name| name.meaning) {
         None | Some(Meaning::BuiltIn(_)) => Vec::new(),
+        Some(Meaning::Undeclared { pos, .. }) => vec![Declaration {
+            in_template: true,
+            pos,
+        }],
         Some(Meaning::Definition {
             definition,
             in_template,
@@ -572,6 +610,18 @@ impl Shape {
             ShapeKind::Object { children, .. } => children,
             ShapeKind::List { .. } | ShapeKind::Value { .. } => &[],
         }
+    }
+
+    /// What it accepts besides its declared fields, if it is an object.
+    fn accepted(&self) -> Option<(Rest, Pos)> {
+        match &self.kind {
+            ShapeKind::Object { rest, .. } => *rest,
+            ShapeKind::List { .. } | ShapeKind::Value { .. } => None,
+        }
+    }
+
+    fn is_any(&self) -> bool {
+        matches!(&self.kind, ShapeKind::Value { ty, .. } if ty.is_any())
     }
 
     fn is_collection(&self) -> bool {
@@ -693,6 +743,27 @@ fn find<'s>(root: &'s Shape, path: &[Segment]) -> Vec<&'s Shape> {
         nodes = next;
     }
     nodes
+}
+
+/// Why the template accepts a field that it does not declare.
+struct FoundRest {
+    /// How many steps lead to the object that accepts it.
+    depth: usize,
+    rest: Rest,
+    pos: Pos,
+}
+
+/// Finds the object that accepts the undeclared field at a path, if there is one.
+fn find_rest(root: &Shape, path: &[Segment]) -> Option<FoundRest> {
+    // The last object that exists. An undeclared field starts after it.
+    let (depth, nodes) = (0..path.len())
+        .rev()
+        .map(|depth| (depth, find(root, &path[..depth])))
+        .find(|(_, nodes)| !nodes.is_empty())?;
+    let (rest, pos) = nodes.iter().find_map(|node| node.accepted())?;
+    let steps = &path[depth..];
+    let keys = steps.iter().all(|step| matches!(step, Segment::Key(_)));
+    (keys && (rest.deep || steps.len() == 1)).then_some(FoundRest { depth, rest, pos })
 }
 
 /// The object in which a value starts to look for names.
@@ -988,6 +1059,17 @@ fn after_eq(statement: &[Token]) -> Option<&[Token]> {
 /// Removes a type from the start, if there is one.
 fn without_type(tokens: &[Token]) -> &[Token] {
     let rest = match tokens {
+        // `any` is also a name, so it is only a type if something follows that a name
+        // cannot have after it.
+        [first, next, ..]
+            if is_word(first, "any")
+                && matches!(
+                    next.tok,
+                    Tok::Ident(_) | Tok::Str(_) | Tok::LBracket | Tok::Question
+                ) =>
+        {
+            &tokens[1..]
+        }
         [first, rest @ ..]
             if is_word(first, "obj") || TYPES.iter().any(|ty| is_word(first, ty)) =>
         {
