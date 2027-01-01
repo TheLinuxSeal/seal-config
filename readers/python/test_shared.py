@@ -64,6 +64,8 @@ def show_keys(config):
 def run(config, type_name, path):
     if type_name == "contains":
         return str(config.contains(path)).lower()
+    if type_name == "kind":
+        return config.kind(path).value
     if type_name == "length":
         return str(config.length(path))
     if type_name == "object":

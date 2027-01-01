@@ -184,12 +184,10 @@ static void put_key(Writer *w, String key) {
 
 /* ---- Data ---- */
 
-typedef enum Kind { KIND_INT, KIND_FLOAT, KIND_BOOL, KIND_STRING, KIND_LIST, KIND_OBJECT } Kind;
-
 typedef struct Value Value;
 
 struct Value {
-    Kind kind;
+    sealconf_kind kind;
     union {
         struct {
             uint64_t magnitude;
@@ -504,7 +502,7 @@ static bool parse_float(Parser *p, size_t start, Value *out) {
     if (number > DBL_MAX || number < -DBL_MAX) {
         return fail_at(p, start, "number is out of range");
     }
-    out->kind = KIND_FLOAT;
+    out->kind = SEALCONF_FLOAT;
     out->as.floating.number = number;
     out->as.floating.single = single;
     out->as.floating.text = text;
@@ -556,7 +554,7 @@ static bool parse_number(Parser *p, Value *out) {
         }
         magnitude = magnitude * 10 + digit;
     }
-    out->kind = KIND_INT;
+    out->kind = SEALCONF_INT;
     out->as.integer.magnitude = magnitude;
     out->as.integer.negative = negative && magnitude != 0;
     return true;
@@ -574,13 +572,13 @@ static bool eat_word(Parser *p, const char *word) {
 static bool parse_single_value(Parser *p, Value *out) {
     int c = peek(p);
     if (c == '"') {
-        out->kind = KIND_STRING;
+        out->kind = SEALCONF_STRING;
         return parse_string(p, &out->as.text);
     }
     if (is_digit(c) || c == '-') {
         return parse_number(p, out);
     }
-    out->kind = KIND_BOOL;
+    out->kind = SEALCONF_BOOL;
     if (eat_word(p, "true")) {
         out->as.boolean = true;
         return true;
@@ -601,7 +599,7 @@ static bool parse_child(Parser *p, sealconf child, int depth, Value *out) {
         return out_of_memory(p->error);
     }
     *object = child;
-    out->kind = KIND_OBJECT;
+    out->kind = SEALCONF_OBJECT;
     out->as.object = object;
     return parse_object(p, object, depth);
 }
@@ -657,7 +655,7 @@ static bool parse_value(Parser *p, const sealconf *parent, String key, int depth
             return unexpected(p, "`,` or `]`");
         }
     }
-    out->kind = KIND_LIST;
+    out->kind = SEALCONF_LIST;
     out->as.list.items = items;
     out->as.list.count = count;
     return true;
@@ -953,10 +951,10 @@ static bool is_index(String text) {
 
 /* Finds what a part of a path refers to inside a value, or NULL. */
 static const Value *find_part(const Value *in, String part) {
-    if (in->kind == KIND_OBJECT) {
+    if (in->kind == SEALCONF_OBJECT) {
         return find_key(in->as.object, part);
     }
-    if (in->kind != KIND_LIST || !is_index(part)) {
+    if (in->kind != SEALCONF_LIST || !is_index(part)) {
         return NULL;
     }
     size_t count = in->as.list.count;
@@ -973,7 +971,7 @@ static const Value *find_part(const Value *in, String part) {
 
 static Value value_of(const sealconf *object) {
     Value value;
-    value.kind = KIND_OBJECT;
+    value.kind = SEALCONF_OBJECT;
     value.as.object = object;
     return value;
 }
@@ -997,7 +995,7 @@ static Writer path_error(const sealconf *object, PathReader r, size_t count, con
         if (dot) {
             put_text(&w, ".");
         }
-        if (in && in->kind == KIND_LIST) {
+        if (in && in->kind == SEALCONF_LIST) {
             put(&w, part.data, part.length);
         } else {
             put_key(&w, part);
@@ -1014,7 +1012,7 @@ static Writer path_error(const sealconf *object, PathReader r, size_t count, con
 }
 
 static const char *not_an_object(const Value *value) {
-    return value->kind == KIND_LIST ? "is a list, not an object" : "is a value, not an object";
+    return value->kind == SEALCONF_LIST ? "is a list, not an object" : "is a value, not an object";
 }
 
 /* Finds a value, using a buffer at least as long as the path. */
@@ -1041,8 +1039,8 @@ static const Value *find_with_buffer(const sealconf *config, PathReader *r, size
     const Value *in = &root;
     for (size_t i = 1;; i++) {
         next_key(r, &key);
-        bool in_list = in->kind == KIND_LIST && is_index(key);
-        if (in->kind != KIND_OBJECT && !in_list) {
+        bool in_list = in->kind == SEALCONF_LIST && is_index(key);
+        if (in->kind != SEALCONF_OBJECT && !in_list) {
             Writer w = path_error(config, *r, i - 1, NULL, error);
             put_text(&w, not_an_object(in));
             return NULL;
@@ -1107,30 +1105,30 @@ static bool is_float_type(Type type) {
     return type == TYPE_F32 || type == TYPE_F64;
 }
 
-static Kind kind_of(Type type) {
+static sealconf_kind kind_of(Type type) {
     switch (type) {
         case TYPE_F32:
-        case TYPE_F64: return KIND_FLOAT;
-        case TYPE_BOOL: return KIND_BOOL;
-        case TYPE_STRING: return KIND_STRING;
-        default: return KIND_INT;
+        case TYPE_F64: return SEALCONF_FLOAT;
+        case TYPE_BOOL: return SEALCONF_BOOL;
+        case TYPE_STRING: return SEALCONF_STRING;
+        default: return SEALCONF_INT;
     }
 }
 
 /* Whether a value has the right kind for a type. Integers can become floats. */
 static bool matches(const Value *value, Type type) {
-    return value->kind == kind_of(type) || (value->kind == KIND_INT && is_float_type(type));
+    return value->kind == kind_of(type) || (value->kind == SEALCONF_INT && is_float_type(type));
 }
 
 static bool fits(const Value *value, Type type) {
     if (!matches(value, type)) {
         return false;
     }
-    if (type == TYPE_F32 && value->kind == KIND_FLOAT) {
+    if (type == TYPE_F32 && value->kind == SEALCONF_FLOAT) {
         float single = value->as.floating.single;
         return single <= FLT_MAX && single >= -FLT_MAX;
     }
-    if (kind_of(type) == KIND_INT) {
+    if (kind_of(type) == SEALCONF_INT) {
         uint64_t limit = value->as.integer.negative ? types[type].min : types[type].max;
         return value->as.integer.magnitude <= limit;
     }
@@ -1139,8 +1137,8 @@ static bool fits(const Value *value, Type type) {
 
 /* Stores a value that fits at `out[index]`. */
 static void store(const Value *value, Type type, void *out, size_t index) {
-    uint64_t magnitude = value->kind == KIND_INT ? value->as.integer.magnitude : 0;
-    bool negative = value->kind == KIND_INT && value->as.integer.negative;
+    uint64_t magnitude = value->kind == SEALCONF_INT ? value->as.integer.magnitude : 0;
+    bool negative = value->kind == SEALCONF_INT && value->as.integer.negative;
     /* Subtracting one first keeps the smallest i64 from overflowing. */
     int64_t integer = negative ? -(int64_t)(magnitude - 1) - 1 : 0;
     if (!negative && magnitude <= INT64_MAX) {
@@ -1157,7 +1155,7 @@ static void store(const Value *value, Type type, void *out, size_t index) {
         case TYPE_I64: ((int64_t *)out)[index] = integer; break;
         case TYPE_F32: {
             float single = (float)magnitude;
-            if (value->kind == KIND_FLOAT) {
+            if (value->kind == SEALCONF_FLOAT) {
                 single = value->as.floating.single;
             }
             ((float *)out)[index] = negative ? -single : single;
@@ -1165,7 +1163,7 @@ static void store(const Value *value, Type type, void *out, size_t index) {
         }
         case TYPE_F64: {
             double number = (double)magnitude;
-            if (value->kind == KIND_FLOAT) {
+            if (value->kind == SEALCONF_FLOAT) {
                 number = value->as.floating.number;
             }
             ((double *)out)[index] = negative ? -number : number;
@@ -1178,15 +1176,16 @@ static void store(const Value *value, Type type, void *out, size_t index) {
 
 static const char *kind_name(const Value *value) {
     static const char *const kinds[] = {
-        [KIND_INT] = "a number",    [KIND_FLOAT] = "a float", [KIND_BOOL] = "a bool",
-        [KIND_STRING] = "a string", [KIND_LIST] = "a list",   [KIND_OBJECT] = "an object",
+        [SEALCONF_INT] = "a number", [SEALCONF_FLOAT] = "a float",
+        [SEALCONF_BOOL] = "a bool",  [SEALCONF_STRING] = "a string",
+        [SEALCONF_LIST] = "a list",  [SEALCONF_OBJECT] = "an object",
     };
     return kinds[value->kind];
 }
 
 /* Explains why a value does not fit a type, or a list of that type. */
 static void put_misfit(Writer *w, const Value *value, Type type, bool list) {
-    if (value->kind == KIND_OBJECT) {
+    if (value->kind == SEALCONF_OBJECT) {
         put_text(w, "is an object, not a value");
         return;
     }
@@ -1198,7 +1197,7 @@ static void put_misfit(Writer *w, const Value *value, Type type, bool list) {
         return;
     }
     put_text(w, "is ");
-    if (value->kind == KIND_INT) {
+    if (value->kind == SEALCONF_INT) {
         put_number(w, value->as.integer.negative, value->as.integer.magnitude);
     } else {
         put(w, value->as.floating.text.data, value->as.floating.text.length);
@@ -1209,11 +1208,12 @@ static void put_misfit(Writer *w, const Value *value, Type type, bool list) {
 
 /* What a lookup is for. */
 typedef struct Request {
-    enum { WANT_VALUE, WANT_LIST, WANT_OBJECT, WANT_OBJECT_LIST, WANT_LENGTH, WANT_ANYTHING } want;
+    enum { WANT_VALUE, WANT_LIST, WANT_OBJECT, WANT_OBJECT_LIST, WANT_LENGTH, WANT_KIND } want;
     Type type;
     /* An array for one value, or for the pointer to a new list. */
     void *out;
     size_t *count;
+    sealconf_kind *kind;
     const sealconf **object;
     const sealconf ***objects;
 } Request;
@@ -1260,7 +1260,7 @@ static bool answer_object_list(const Place *place, const Value *found, const Req
     const Value *items = found->as.list.items;
     size_t count = found->as.list.count;
     for (size_t i = 0; i < count; i++) {
-        if (items[i].kind != KIND_OBJECT) {
+        if (items[i].kind != SEALCONF_OBJECT) {
             Writer w = error_here(place, &i);
             put_text(&w, not_an_object(&items[i]));
             return false;
@@ -1283,11 +1283,11 @@ static bool answer_object_list(const Place *place, const Value *found, const Req
 }
 
 static bool answer(const Place *place, const Value *found, const Request *request) {
-    bool is_list = found->kind == KIND_LIST;
+    bool is_list = found->kind == SEALCONF_LIST;
     switch (request->want) {
-        case WANT_ANYTHING: return true;
+        case WANT_KIND: *request->kind = found->kind; return true;
         case WANT_OBJECT:
-            if (found->kind == KIND_OBJECT) {
+            if (found->kind == SEALCONF_OBJECT) {
                 *request->object = found->as.object;
                 return true;
             }
@@ -1318,7 +1318,7 @@ static bool answer(const Place *place, const Value *found, const Request *reques
 
     Writer w = error_here(place, NULL);
     switch (request->want) {
-        case WANT_ANYTHING: break;
+        case WANT_KIND: break;
         case WANT_OBJECT: put_text(&w, not_an_object(found)); break;
         case WANT_OBJECT_LIST:
             put_text(&w, "should be a list of objects, but is ");
@@ -1373,9 +1373,15 @@ bool sealconf_get_length(const sealconf *config, const char *path, size_t *out,
     return look_up(config, path, &request, error);
 }
 
+bool sealconf_get_kind(const sealconf *config, const char *path, sealconf_kind *out,
+                       sealconf_error *error) {
+    Request request = {.want = WANT_KIND, .kind = out};
+    return look_up(config, path, &request, error);
+}
+
 bool sealconf_contains(const sealconf *config, const char *path) {
-    Request request = {.want = WANT_ANYTHING};
-    return look_up(config, path, &request, NULL);
+    sealconf_kind kind;
+    return sealconf_get_kind(config, path, &kind, NULL);
 }
 
 size_t sealconf_key_count(const sealconf *config) {

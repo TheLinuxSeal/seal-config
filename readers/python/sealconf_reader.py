@@ -37,13 +37,14 @@ selects an item of a list, counted from 0, as in ``addresses.0.port``.
 
 from __future__ import annotations
 
+import enum
 import os
 import re
 import struct
 from decimal import Decimal
 from typing import Any, Callable, Dict, List, Tuple, TypeVar, Union
 
-__all__ = ["FORMAT_VERSION", "Config", "ConfigError", "quote_key", "source_hash"]
+__all__ = ["FORMAT_VERSION", "Config", "ConfigError", "Kind", "quote_key", "source_hash"]
 
 T = TypeVar("T")
 
@@ -68,6 +69,18 @@ _ESCAPES = {'"': '"', "\\": "\\", "n": "\n", "r": "\r", "t": "\t"}
 
 class ConfigError(ValueError):
     """A compiled file is not valid, or a value is missing or does not fit."""
+
+
+class Kind(enum.Enum):
+    """What a value is, as ``Config.kind`` returns it."""
+
+    #: From the i64 minimum to the u64 maximum. It can also be read as a float.
+    INT = "int"
+    FLOAT = "float"
+    BOOL = "bool"
+    STRING = "string"
+    LIST = "list"
+    OBJECT = "object"
 
 
 class _FloatText(str):
@@ -118,15 +131,19 @@ class Config:
         """Finds every object in a list of objects."""
         value, shown = self._find(path)
         if type(value) is not list:
-            raise self._error(shown, f"should be a list of objects, but is {_kind(value)}")
+            raise self._error(shown, f"should be a list of objects, but is {_describe(value)}")
         return [self._as_object(item, [*shown, str(i)]) for i, item in enumerate(value)]
 
     def length(self, path: str) -> int:
         """The number of items in a list of any kind."""
         value, shown = self._find(path)
         if type(value) is not list:
-            raise self._error(shown, f"should be a list, but is {_kind(value)}")
+            raise self._error(shown, f"should be a list, but is {_describe(value)}")
         return len(value)
+
+    def kind(self, path: str) -> Kind:
+        """What is at a path, for fields whose type the application does not know."""
+        return _KINDS[type(self._find(path)[0])]
 
     def contains(self, path: str) -> bool:
         """Whether there is a value or an object at a path."""
@@ -298,23 +315,31 @@ class _Mismatch(Exception):
 
 
 _KINDS = {
-    int: "a number",
-    _FloatText: "a float",
-    bool: "a bool",
-    str: "a string",
-    list: "a list",
-    Config: "an object",
+    int: Kind.INT,
+    _FloatText: Kind.FLOAT,
+    bool: Kind.BOOL,
+    str: Kind.STRING,
+    list: Kind.LIST,
+    Config: Kind.OBJECT,
+}
+_DESCRIPTIONS = {
+    Kind.INT: "a number",
+    Kind.FLOAT: "a float",
+    Kind.BOOL: "a bool",
+    Kind.STRING: "a string",
+    Kind.LIST: "a list",
+    Kind.OBJECT: "an object",
 }
 
 
-def _kind(value: Any) -> str:
-    return _KINDS[type(value)]
+def _describe(value: Any) -> str:
+    return _DESCRIPTIONS[_KINDS[type(value)]]
 
 
 def _mismatch(value: Any, expected: str) -> _Mismatch:
     if isinstance(value, Config):
         return _Mismatch("is an object, not a value")
-    return _Mismatch(f"should be {expected}, but is {_kind(value)}")
+    return _Mismatch(f"should be {expected}, but is {_describe(value)}")
 
 
 def _int_reader(name: str, low: int, high: int) -> Callable[[Any], int]:

@@ -198,6 +198,16 @@ static const char *run(const sealconf *config, const char *type, const char *pat
             add("]");
             free(objects);
         }
+    } else if (strcmp(type, "kind") == 0) {
+        static const char *const names[] = {
+            [SEALCONF_INT] = "int",       [SEALCONF_FLOAT] = "float", [SEALCONF_BOOL] = "bool",
+            [SEALCONF_STRING] = "string", [SEALCONF_LIST] = "list",   [SEALCONF_OBJECT] = "object",
+        };
+        sealconf_kind kind;
+        ok = sealconf_get_kind(config, path, &kind, &error);
+        if (ok) {
+            add(names[kind]);
+        }
     } else if (strcmp(type, "length") == 0) {
         size_t length;
         ok = sealconf_get_length(config, path, &length, &error);

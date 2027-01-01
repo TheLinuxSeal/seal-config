@@ -2,6 +2,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Locale;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -179,6 +180,8 @@ public final class SharedTest {
                 return showKeys(config.getObject(path));
             case "object[]":
                 return list(config.getObjectList(path), SharedTest::showKeys);
+            case "kind":
+                return config.kind(path).name().toLowerCase(Locale.ROOT);
             case "length":
                 return String.valueOf(config.length(path));
             case "contains":

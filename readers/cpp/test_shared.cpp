@@ -124,6 +124,17 @@ static std::map<std::string, Run> all_types() {
         }
         return "[" + text + "]";
     };
+    types["kind"] = [](const Config &config, const std::string &path) -> std::string {
+        switch (config.kind(path)) {
+            case sealconfig::Kind::Int: return "int";
+            case sealconfig::Kind::Float: return "float";
+            case sealconfig::Kind::Bool: return "bool";
+            case sealconfig::Kind::String: return "string";
+            case sealconfig::Kind::List: return "list";
+            case sealconfig::Kind::Object: return "object";
+        }
+        return "unknown";
+    };
     types["length"] = [](const Config &config, const std::string &path) {
         return show(config.length(path));
     };

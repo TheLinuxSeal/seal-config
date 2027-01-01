@@ -121,3 +121,29 @@ contains	obj.a.x	true
 contains	obj.z	false
 contains	zero.x	false
 contains	a..b	false
+kind	zero	int
+kind	neg	int
+kind	big	int
+kind	low	int
+kind	yes	bool
+kind	no	bool
+kind	text	string
+kind	empty	string
+kind	tenth	float
+kind	exp	float
+kind	nzero	float
+kind	ints	list
+kind	none	list
+kind	mixed	list
+kind	mixed.0	int
+kind	mixed.1	string
+kind	floats.0	int
+kind	floats.1	float
+kind	bools.1	bool
+kind	obj	object
+kind	obj."a.b"."c d"	int
+kind	void	object
+kind	mixed.2	error: `mixed.2` does not exist; the list has 2 items
+kind	missing	error: `missing` does not exist
+kind	zero.x	error: `zero` is a value, not an object
+kind		error: invalid path ""

@@ -53,3 +53,7 @@ u8[]	a	error: `a.0` is an object, not a value
 u8[]	a.0	error: `a.0` is an object, not a value
 u8	a.	error: invalid path "a."
 u8	a.."0"	error: invalid path "a..\"0\""
+kind	a	list
+kind	a.0	object
+kind	a.1.in	object
+kind	a.0.0	string

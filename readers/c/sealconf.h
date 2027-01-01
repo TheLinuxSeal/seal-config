@@ -72,6 +72,16 @@ typedef struct sealconf_string {
     size_t length;
 } sealconf_string;
 
+/* What a value is. An integer can also be read as a float. */
+typedef enum sealconf_kind {
+    SEALCONF_INT,
+    SEALCONF_FLOAT,
+    SEALCONF_BOOL,
+    SEALCONF_STRING,
+    SEALCONF_LIST,
+    SEALCONF_OBJECT
+} sealconf_kind;
+
 /* Loading. These return NULL on failure. Free the result with sealconf_free. */
 
 sealconf *sealconf_load(const char *file, sealconf_error *error);
@@ -100,6 +110,10 @@ bool sealconf_get_object_list(const sealconf *config, const char *path, const se
 /* The number of items in a list of any kind. */
 bool sealconf_get_length(const sealconf *config, const char *path, size_t *out,
                          sealconf_error *error);
+
+/* What is at a path, for fields whose type the application does not know. */
+bool sealconf_get_kind(const sealconf *config, const char *path, sealconf_kind *out,
+                       sealconf_error *error);
 
 /* Whether there is a value or an object at a path. */
 bool sealconf_contains(const sealconf *config, const char *path);

@@ -3,12 +3,24 @@
 
 use crate::Config;
 
+/// What a value is, as `Config::kind` returns it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Kind {
+    /// From the `i64` minimum to the `u64` maximum. It can also be read as a float.
+    Int,
+    Float,
+    Bool,
+    String,
+    List,
+    Object,
+}
+
 /// Any value in a compiled file. Read it with `Config::get`.
 #[derive(Debug, Clone)]
-pub struct Value(pub(crate) Kind);
+pub struct Value(pub(crate) Data);
 
 #[derive(Debug, Clone)]
-pub(crate) enum Kind {
+pub(crate) enum Data {
     Int(i128),
     /// The text of a finite float. Kept as text so that reading an `f32` never
     /// rounds twice.
@@ -37,21 +49,33 @@ impl Mismatch {
 }
 
 impl Value {
-    pub(crate) fn kind(&self) -> &'static str {
+    pub(crate) fn kind(&self) -> Kind {
         match &self.0 {
-            Kind::Int(_) => "a number",
-            Kind::Float(_) => "a float",
-            Kind::Bool(_) => "a bool",
-            Kind::String(_) => "a string",
-            Kind::List(_) => "a list",
-            Kind::Object(_) => "an object",
+            Data::Int(_) => Kind::Int,
+            Data::Float(_) => Kind::Float,
+            Data::Bool(_) => Kind::Bool,
+            Data::String(_) => Kind::String,
+            Data::List(_) => Kind::List,
+            Data::Object(_) => Kind::Object,
+        }
+    }
+
+    /// Its kind, for messages.
+    pub(crate) fn describe(&self) -> &'static str {
+        match self.kind() {
+            Kind::Int => "a number",
+            Kind::Float => "a float",
+            Kind::Bool => "a bool",
+            Kind::String => "a string",
+            Kind::List => "a list",
+            Kind::Object => "an object",
         }
     }
 
     fn mismatch<T>(&self, expected: &str) -> Result<T, Mismatch> {
         Err(Mismatch::new(match &self.0 {
-            Kind::Object(_) => "is an object, not a value".to_string(),
-            _ => format!("should be {expected}, but is {}", self.kind()),
+            Data::Object(_) => "is an object, not a value".to_string(),
+            _ => format!("should be {expected}, but is {}", self.describe()),
         }))
     }
 }
@@ -72,7 +96,7 @@ macro_rules! read_int {
             }
 
             fn from_value(value: &Value) -> Result<Self, Mismatch> {
-                let Kind::Int(int) = value.0 else {
+                let Data::Int(int) = value.0 else {
                     return value.mismatch(&Self::name());
                 };
                 $ty::try_from(int).map_err(|_| {
@@ -94,8 +118,8 @@ macro_rules! read_float {
 
             fn from_value(value: &Value) -> Result<Self, Mismatch> {
                 let text = match &value.0 {
-                    Kind::Int(int) => return Ok(*int as $ty),
-                    Kind::Float(text) => text,
+                    Data::Int(int) => return Ok(*int as $ty),
+                    Data::Float(text) => text,
                     _ => return value.mismatch(&Self::name()),
                 };
                 match text.parse::<$ty>() {
@@ -118,7 +142,7 @@ impl FromValue<'_> for bool {
 
     fn from_value(value: &Value) -> Result<Self, Mismatch> {
         match value.0 {
-            Kind::Bool(value) => Ok(value),
+            Data::Bool(value) => Ok(value),
             _ => value.mismatch("bool"),
         }
     }
@@ -131,7 +155,7 @@ impl<'a> FromValue<'a> for &'a str {
 
     fn from_value(value: &'a Value) -> Result<Self, Mismatch> {
         match &value.0 {
-            Kind::String(text) => Ok(text),
+            Data::String(text) => Ok(text),
             _ => value.mismatch("string"),
         }
     }
@@ -153,7 +177,7 @@ impl<'a, T: FromValue<'a>> FromValue<'a> for Vec<T> {
     }
 
     fn from_value(value: &'a Value) -> Result<Self, Mismatch> {
-        let Kind::List(items) = &value.0 else {
+        let Data::List(items) = &value.0 else {
             return value.mismatch(&Self::name());
         };
         let read = |(i, item)| {

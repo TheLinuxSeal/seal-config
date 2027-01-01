@@ -747,8 +747,8 @@ file is also shown at the import.
 
 ## 13. Proposed: undeclared fields
 
-The compiler, the exports, the NixOS module and the editors support this. The readers do
-not yet; once they do, this moves into the sections above.
+The compiler, the exports, the NixOS module, the editors and the readers support this. It
+will move into the sections above.
 
 Some applications accept settings that they do not know, for example to pass them on to
 another program. In NixOS, most `settings` options are like this. Two additions let a
@@ -828,13 +828,9 @@ The format does not change, and stays at version 1. Undeclared fields follow the
 ones, sorted by UTF-8 bytes like added keys. The text already shows whether a value is an
 integer, a float, a bool, a string, a list or an object.
 
-Readers can already load such files and read fields whose type the application knows. To
-look through unknown fields, each needs two additions:
-
-- a function that returns which of these six a value is. An empty list does not show what
-  its items would be;
-- a number in a path can also select an item of a list of plain values, as in
-  `get_string("names.0")`. Otherwise, a list of mixed types could not be read.
+To look through unknown fields, every reader has a function that returns which of these
+six a value is. An empty list does not show what its items would be. The items of a list of
+mixed types are read one at a time, as in `get_string("names.0")`.
 
 ### 13.4 NixOS
 

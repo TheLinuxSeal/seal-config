@@ -62,6 +62,17 @@ public final class Config {
     /** The version of the compiled format that this reader understands. */
     public static final int FORMAT_VERSION = 1;
 
+    /** What a value is, as {@link #kind} returns it. */
+    public enum Kind {
+        /** From the i64 minimum to the u64 maximum. It can also be read as a float. */
+        INT,
+        FLOAT,
+        BOOL,
+        STRING,
+        LIST,
+        OBJECT
+    }
+
     /** The path of this object from the root, for error messages. Keys are already quoted. */
     private final List<String> path;
 
@@ -126,7 +137,7 @@ public final class Config {
     public List<Config> getObjectList(String path) {
         Found found = find(path);
         if (!(found.value instanceof List)) {
-            throw found.error("should be a list of objects, but is " + kind(found.value));
+            throw found.error("should be a list of objects, but is " + describe(found.value));
         }
         List<Config> objects = new ArrayList<>();
         for (Object item : (List<?>) found.value) {
@@ -139,9 +150,14 @@ public final class Config {
     public int length(String path) {
         Found found = find(path);
         if (!(found.value instanceof List)) {
-            throw found.error("should be a list, but is " + kind(found.value));
+            throw found.error("should be a list, but is " + describe(found.value));
         }
         return ((List<?>) found.value).size();
+    }
+
+    /** What is at a path, for fields whose type the application does not know. */
+    public Kind kind(String path) {
+        return kindOf(find(path).value);
     }
 
     /** Whether there is a value or an object at a path. */
@@ -359,22 +375,39 @@ public final class Config {
         if (value instanceof Config) {
             return new Mismatch("is an object, not a value");
         }
-        return new Mismatch("should be " + expected + ", but is " + kind(value));
+        return new Mismatch("should be " + expected + ", but is " + describe(value));
     }
 
-    private static String kind(Object value) {
-        if (value instanceof BigInteger) {
-            return "a number";
-        } else if (value instanceof FloatText) {
-            return "a float";
-        } else if (value instanceof Boolean) {
-            return "a bool";
-        } else if (value instanceof String) {
-            return "a string";
-        } else if (value instanceof List) {
-            return "a list";
+    private static String describe(Object value) {
+        switch (kindOf(value)) {
+            case INT:
+                return "a number";
+            case FLOAT:
+                return "a float";
+            case BOOL:
+                return "a bool";
+            case STRING:
+                return "a string";
+            case LIST:
+                return "a list";
+            default:
+                return "an object";
         }
-        return "an object";
+    }
+
+    private static Kind kindOf(Object value) {
+        if (value instanceof BigInteger) {
+            return Kind.INT;
+        } else if (value instanceof FloatText) {
+            return Kind.FLOAT;
+        } else if (value instanceof Boolean) {
+            return Kind.BOOL;
+        } else if (value instanceof String) {
+            return Kind.STRING;
+        } else if (value instanceof List) {
+            return Kind.LIST;
+        }
+        return Kind.OBJECT;
     }
 
     private <T> T get(String path, Function<Object, T> read) {

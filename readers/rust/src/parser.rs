@@ -1,7 +1,7 @@
 // Copyright (c) 2026 TheLinuxSeal
 // SPDX-License-Identifier: MIT
 
-use crate::value::{Kind, Value};
+use crate::value::{Data, Value};
 use crate::{Config, Error, FORMAT_VERSION, quote_key};
 
 /// The compiler never nests objects deeper than this.
@@ -160,7 +160,7 @@ impl<'a> Parser<'a> {
             }
             let value = if self.eat('{') {
                 need_key = false;
-                Value(Kind::Object(self.object()?))
+                Value(Data::Object(self.object()?))
             } else if self.eat('=') {
                 let value = self.value()?;
                 need_key = self.eat(';');
@@ -212,7 +212,7 @@ impl<'a> Parser<'a> {
         }
         let mut items = Vec::new();
         if self.eat(']') {
-            return Ok(Value(Kind::List(items)));
+            return Ok(Value(Data::List(items)));
         }
         // A list holds either objects or plain values.
         let objects = self.peek() == Some('{');
@@ -223,7 +223,7 @@ impl<'a> Parser<'a> {
                     return self.unexpected("`{`");
                 }
                 self.enter(items.len().to_string(), start)?;
-                items.push(Value(Kind::Object(self.object()?)));
+                items.push(Value(Data::Object(self.object()?)));
                 self.path.pop();
             } else if self.peek() == Some('[') {
                 return self.error(self.position(), "lists cannot be nested");
@@ -231,7 +231,7 @@ impl<'a> Parser<'a> {
                 items.push(self.single_value()?);
             }
             if self.eat(']') {
-                return Ok(Value(Kind::List(items)));
+                return Ok(Value(Data::List(items)));
             }
             if !self.eat(',') {
                 return self.unexpected("`,` or `]`");
@@ -241,7 +241,7 @@ impl<'a> Parser<'a> {
 
     fn single_value(&mut self) -> Result<Value, Error> {
         match self.peek() {
-            Some('"') => Ok(Value(Kind::String(self.string()?))),
+            Some('"') => Ok(Value(Data::String(self.string()?))),
             Some('0'..='9' | '-') => self.number(),
             _ => {
                 for (word, value) in [("true", true), ("false", false)] {
@@ -249,7 +249,7 @@ impl<'a> Parser<'a> {
                         word.chars().for_each(|_| {
                             self.bump();
                         });
-                        return Ok(Value(Kind::Bool(value)));
+                        return Ok(Value(Data::Bool(value)));
                     }
                 }
                 self.unexpected("a value")
@@ -265,12 +265,12 @@ impl<'a> Parser<'a> {
         };
         if is_float {
             if text.parse::<f64>().is_ok_and(f64::is_finite) {
-                return Ok(Value(Kind::Float(text.to_string())));
+                return Ok(Value(Data::Float(text.to_string())));
             }
         } else if let Ok(int) = text.parse::<i128>()
             && (i64::MIN.into()..=u64::MAX.into()).contains(&int)
         {
-            return Ok(Value(Kind::Int(int)));
+            return Ok(Value(Data::Int(int)));
         }
         self.error(start, "number is out of range")
     }

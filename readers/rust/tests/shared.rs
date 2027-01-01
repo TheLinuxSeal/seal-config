@@ -1,6 +1,6 @@
 //! Runs the cases that all readers share. See `readers/tests/README.md`.
 
-use sealconf_reader::{Config, Error, FromValue, quote_key, source_hash};
+use sealconf_reader::{Config, Error, FromValue, Kind, quote_key, source_hash};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -71,6 +71,7 @@ fn run(config: &Config, ty: &str, path: &str) -> Result<String, Error> {
         "f64" => read(config, path, list, |v: f64| format!("{:016x}", v.to_bits())),
         "bool" => read(config, path, list, |v: bool| v.to_string()),
         "string" => read(config, path, list, |v: &str| quote(v)),
+        "kind" => Ok(format!("{:?}", config.kind(path)?).to_lowercase()),
         "contains" => Ok(config.contains(path).to_string()),
         "length" => Ok(config.length(path)?.to_string()),
         "object" if list => {
@@ -99,49 +100,41 @@ fn valid_files() {
     }
 }
 
-/// Writes a config back in the compiled format, which needs every type to be
-/// guessed, to check that nothing was lost.
+/// Writes a config back in the compiled format, to check that nothing was lost.
 fn rewrite(config: &Config) -> String {
     let mut out = String::new();
     let mut separator = "";
     for key in config.keys() {
         let path = quote_key(key);
+        let value = rewrite_value(config, &path);
+        let is_object = config.kind(&path) == Ok(Kind::Object);
         // The compiler also quotes reserved words, but quotes do not matter here.
-        out += &format!("{separator}{path}");
-        if let Ok(object) = config.object(&path) {
-            out += &format!("{{{}}}", rewrite(object));
-            separator = "";
-            continue;
-        }
-        if let Ok(objects) = config.objects(&path)
-            && !objects.is_empty()
-        {
-            let items: Vec<String> = objects
-                .into_iter()
-                .map(|object| format!("{{{}}}", rewrite(object)))
-                .collect();
-            out += &format!("=[{}]", items.join(","));
-            separator = ";";
-            continue;
-        }
-        let number = |v: f64| format!("{v:?}");
-        let attempts = [
-            run(config, "u64", &path),
-            run(config, "i64", &path),
-            run(config, "bool", &path),
-            run(config, "string", &path),
-            read(config, &path, false, number),
-            run(config, "u64[]", &path),
-            run(config, "i64[]", &path),
-            run(config, "bool[]", &path),
-            run(config, "string[]", &path),
-            read(config, &path, true, number),
-        ];
-        let value = attempts.into_iter().find_map(Result::ok).unwrap();
-        out += &format!("={value}");
-        separator = ";";
+        out += &format!(
+            "{separator}{path}{}{value}",
+            if is_object { "" } else { "=" }
+        );
+        separator = if is_object { "" } else { ";" };
     }
     out
+}
+
+fn rewrite_value(config: &Config, path: &str) -> String {
+    let ty = match config.kind(path).unwrap() {
+        Kind::Object => return format!("{{{}}}", rewrite(config.object(path).unwrap())),
+        Kind::List => {
+            let items = 0..config.length(path).unwrap();
+            let items: Vec<String> = items
+                .map(|i| rewrite_value(config, &format!("{path}.{i}")))
+                .collect();
+            return format!("[{}]", items.join(","));
+        }
+        Kind::Float => return format!("{:?}", config.get::<f64>(path).unwrap()),
+        Kind::Int if config.get::<i64>(path).is_ok() => "i64",
+        Kind::Int => "u64",
+        Kind::Bool => "bool",
+        Kind::String => "string",
+    };
+    run(config, ty, path).unwrap()
 }
 
 /// Everything the compiler writes must be readable without losing anything.

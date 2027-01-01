@@ -187,6 +187,36 @@ for (const Config &item : config.objects("addresses")) {
 
 `length` returns the number of items in a list of any kind (`sealconf_get_length` in C).
 
+## Fields of unknown types
+
+A template can accept fields that it does not declare, as in `any settings.[**];`. To look
+through them, get the names with `keys` and ask for the kind of each value: an integer,
+float, bool, string, list or object.
+
+```python
+# Python
+from sealconf_reader import Kind, quote_key
+
+settings = config.get_object("settings")
+for key in settings.keys():
+    path = quote_key(key)
+    if settings.kind(path) is Kind.INT:
+        print(key, settings.get_i64(path))
+    elif settings.kind(path) is Kind.STRING:
+        print(key, settings.get_string(path))
+```
+
+| Language | Function | Result |
+|---|---|---|
+| Rust | `config.kind(path)?` | `Kind::Int`, `Kind::Float`, ... |
+| Java | `config.kind(path)` | `Config.Kind.INT`, `Config.Kind.FLOAT`, ... |
+| Python | `config.kind(path)` | `Kind.INT`, `Kind.FLOAT`, ... |
+| C | `sealconf_get_kind(config, path, &kind, &error)` | `SEALCONF_INT`, `SEALCONF_FLOAT`, ... |
+| C++ | `config.kind(path)` | `sealconfig::Kind::Int`, `sealconfig::Kind::Float`, ... |
+
+An integer can be larger than an `i64`, up to the `u64` maximum. A list can mix types. Use
+`length`, then ask for the kind of each item, as in `names.0`.
+
 ## Checking for changes
 
 A compiled file's header holds a hash of the template and config it was made

@@ -26,12 +26,12 @@
 mod parser;
 mod value;
 
-pub use value::{FromValue, Value};
+pub use value::{FromValue, Kind, Value};
 
 use std::collections::HashMap;
 use std::fmt;
 use std::path::Path;
-use value::Kind;
+use value::Data;
 
 /// The version of the compiled format that this reader understands.
 pub const FORMAT_VERSION: u32 = 1;
@@ -94,8 +94,8 @@ impl Config {
     /// Finds every object in a list of objects.
     pub fn objects(&self, path: &str) -> Result<Vec<&Config>, Error> {
         let (value, shown) = self.find(path)?;
-        let Kind::List(items) = &value.0 else {
-            let message = format!("should be a list of objects, but is {}", value.kind());
+        let Data::List(items) = &value.0 else {
+            let message = format!("should be a list of objects, but is {}", value.describe());
             return Err(self.error(&shown, &message));
         };
         let item = |(i, item): (usize, _)| {
@@ -110,12 +110,17 @@ impl Config {
     pub fn length(&self, path: &str) -> Result<usize, Error> {
         let (value, shown) = self.find(path)?;
         match &value.0 {
-            Kind::List(items) => Ok(items.len()),
+            Data::List(items) => Ok(items.len()),
             _ => {
-                let message = format!("should be a list, but is {}", value.kind());
+                let message = format!("should be a list, but is {}", value.describe());
                 Err(self.error(&shown, &message))
             }
         }
+    }
+
+    /// What is at a path, for fields whose type the application does not know.
+    pub fn kind(&self, path: &str) -> Result<Kind, Error> {
+        self.find(path).map(|(value, _)| value.kind())
     }
 
     /// Whether there is a value or an object at a path.
@@ -138,8 +143,8 @@ impl Config {
         for key in keys {
             let object = match found.map(|value| &value.0) {
                 None => self,
-                Some(Kind::Object(object)) => object,
-                Some(Kind::List(items)) if parser::is_index(&key) => {
+                Some(Data::Object(object)) => object,
+                Some(Data::List(items)) if parser::is_index(&key) => {
                     found = key.parse().ok().and_then(|index: usize| items.get(index));
                     shown.push(key);
                     if found.is_none() {
@@ -166,7 +171,7 @@ impl Config {
 
     fn as_object<'a>(&self, value: &'a Value, shown: &[String]) -> Result<&'a Config, Error> {
         match &value.0 {
-            Kind::Object(object) => Ok(object),
+            Data::Object(object) => Ok(object),
             kind => Err(self.error(shown, not_an_object(kind))),
         }
     }
@@ -178,9 +183,9 @@ impl Config {
     }
 }
 
-fn not_an_object(kind: &Kind) -> &'static str {
+fn not_an_object(kind: &Data) -> &'static str {
     match kind {
-        Kind::List(_) => "is a list, not an object",
+        Data::List(_) => "is a list, not an object",
         _ => "is a value, not an object",
     }
 }

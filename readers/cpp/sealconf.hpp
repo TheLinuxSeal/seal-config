@@ -43,6 +43,16 @@ class Error : public std::runtime_error {
     }
 };
 
+// What a value is. An integer can also be read as a float.
+enum class Kind {
+    Int = SEALCONF_INT,
+    Float = SEALCONF_FLOAT,
+    Bool = SEALCONF_BOOL,
+    String = SEALCONF_STRING,
+    List = SEALCONF_LIST,
+    Object = SEALCONF_OBJECT
+};
+
 namespace detail {
 
 struct Free {
@@ -247,6 +257,16 @@ class Config {
             throw Error(error.message);
         }
         return count;
+    }
+
+    // What is at a path, for fields whose type the application does not know.
+    Kind kind(const std::string &path) const {
+        sealconf_kind found;
+        sealconf_error error;
+        if (!sealconf_get_kind(object_.get(), detail::checked_path(path), &found, &error)) {
+            throw Error(error.message);
+        }
+        return static_cast<Kind>(found);
     }
 
     // Whether there is a value or an object at a path.

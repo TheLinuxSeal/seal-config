@@ -9,5 +9,6 @@ Every reader, in every language, must pass these cases with the same messages.
 Results are written as in a compiled file, except that floats are the bits of the
 value in hexadecimal. `error: ...` is an error message. The type `object` gives
 the list of an object's keys, and `object[]` gives such a list for each item of a list
-of objects. `length` gives the number of items in a list, and `contains` gives whether
+of objects. `kind` gives what a value is: `int`, `float`, `bool`, `string`, `list` or
+`object`. `length` gives the number of items in a list, and `contains` gives whether
 the path exists.

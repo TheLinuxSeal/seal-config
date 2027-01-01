@@ -412,15 +412,6 @@ fn unrepresentable_values_are_errors() {
 
 // Hostile input
 
-/// Not a case in a file, because the readers cannot read such lists yet.
-#[test]
-fn lists_of_mixed_types() {
-    let config = "a = [1, \"x\", true, 0.5, -1]; b.c = a;";
-    let expected = "a=[1,\"x\",true,0.5,-1];b{c=[1,\"x\",true,0.5,-1]}";
-    assert_eq!(body("any a; any b.[**];", config), Ok(expected.into()));
-    assert_eq!(body("any a; any b.[**];", expected), Ok(expected.into()));
-}
-
 /// Undeclared fields count towards the limits like any others.
 #[test]
 fn undeclared_fields_are_limited() {
