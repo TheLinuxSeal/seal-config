@@ -17,11 +17,12 @@ mod tree;
 mod types;
 
 pub use assist::{
-    Declaration, Description, Suggestion, SuggestionKind, declarations, describe, suggest,
+    Declaration, Description, ImportPath, Mount, Suggestion, SuggestionKind, declarations,
+    describe, import_paths, suggest, unfinished_import,
 };
 pub use error::{Diagnostic, Error, Note, Pos, Result, Source};
 pub use export::{Export, Format, export};
-pub use files::{ConfigFile, ConfigFiles, Imported, MAX_IMPORT_DEPTH, read_import};
+pub use files::{ConfigFile, ConfigFiles, Imported, MAX_IMPORT_DEPTH, read_import, real_path};
 pub use outline::Outline;
 pub use output::{FORMAT_VERSION, to_compiled};
 pub use parser::{MAX_NESTING, parse_config, parse_template};

@@ -1,6 +1,9 @@
 //! Suggestions and descriptions. In these files, `|` marks the cursor.
 
-use sealconf::{Outline, Pos, declarations, describe, suggest};
+use sealconf::{
+    ConfigFiles, Mount, Outline, Pos, declarations, describe, import_paths, suggest,
+    unfinished_import,
+};
 
 const TEMPLATE: &str = r#"
 local string prefix = "Profile ";
@@ -28,7 +31,7 @@ fn split(marked: &str) -> (String, Pos) {
 fn names(marked: &str, is_template: bool) -> String {
     let (text, pos) = split(marked);
     let outline = Outline::new(TEMPLATE).unwrap();
-    let found = suggest(&text, pos, is_template, Some(&outline));
+    let found = suggest(&text, pos, is_template, Some(&outline), &Mount::default());
     let names: Vec<String> = found.into_iter().map(|s| s.text).collect();
     names.join(" ")
 }
@@ -41,15 +44,17 @@ fn config(marked: &str, expected: &str) {
 fn hover(marked: &str, is_template: bool) -> Option<String> {
     let (text, pos) = split(marked);
     let outline = Outline::new(TEMPLATE).unwrap();
-    let found = describe(&text, pos, is_template, Some(&outline))?;
+    let found = describe(&text, pos, is_template, Some(&outline), &Mount::default())?;
     let note = found
         .note
         .map_or(String::new(), |note| format!(" // {note}"));
     Some(found.code + &note)
 }
 
-const ROOT: &str = "memory profiles video volume local";
+const ROOT: &str = "memory profiles video volume local import";
 const PROFILE: &str = "name distance level on";
+/// At the start of a statement.
+const IN_PROFILE: &str = "name distance level on import";
 
 #[test]
 fn suggests_keys() {
@@ -60,14 +65,14 @@ fn suggests_keys() {
     config("profiles.sm|", "small large");
     config("profiles.small.|", PROFILE);
     config("profiles.\"any other\".di|", PROFILE);
-    config("profiles.small = { | }", PROFILE);
-    config("profiles = { small { level = 1; } large { le|", PROFILE);
+    config("profiles.small = { | }", IN_PROFILE);
+    config("profiles = { small { level = 1; } large { le|", IN_PROFILE);
     config("profiles.[|", "small large");
     config("profiles.[small, |]", "large");
     config("profiles.[small, large].|", PROFILE);
     config("volume.|", "music \"sound effects\"");
     config("video.size.|", "w h");
-    config("video { size { w = 1 } | }", "scale size");
+    config("video { size { w = 1 } | }", "scale size import");
     config("} |", "");
     // Nothing fits here.
     config("profiles |", "");
@@ -229,7 +234,9 @@ fn shows_comments() {
     let outline = Outline::new(COMMENTED).unwrap();
     let comment = |marked: &str| {
         let (text, pos) = split(marked);
-        describe(&text, pos, false, Some(&outline)).unwrap().comment
+        describe(&text, pos, false, Some(&outline), &Mount::default())
+            .unwrap()
+            .comment
     };
     let some = |text: &str| Some(text.to_string());
     assert_eq!(
@@ -246,7 +253,7 @@ fn shows_comments() {
         comment("// Mine.\nlocal u8 x = 1; memory = |x;"),
         some("Mine.")
     );
-    let found = suggest("", Pos::START, false, Some(&outline));
+    let found = suggest("", Pos::START, false, Some(&outline), &Mount::default());
     assert_eq!(found[0].comment, comment("mem|ory"));
 }
 
@@ -255,7 +262,7 @@ fn finds_declarations() {
     let outline = Outline::new(COMMENTED).unwrap();
     let find = |marked: &str, is_template| {
         let (text, pos) = split(marked);
-        let found = declarations(&text, pos, is_template, Some(&outline));
+        let found = declarations(&text, pos, is_template, Some(&outline), &Mount::default());
         let show = |place: &sealconf::Declaration| {
             let file = if place.in_template {
                 "template"
@@ -295,10 +302,18 @@ fn finds_declarations() {
 #[test]
 fn knows_optional_fields() {
     let outline = Outline::new("string[]? tags; u8? level in 0..3; u8 id;").unwrap();
-    let found = suggest("", Pos::START, false, Some(&outline));
+    let found = suggest("", Pos::START, false, Some(&outline), &Mount::default());
     let details: Vec<&str> = found.iter().map(|s| s.detail.as_str()).collect();
-    assert_eq!(details, ["string[]?", "u8? in 0..3", "u8 (required)", ""]);
-    let found = describe("level", Pos::START, false, Some(&outline)).unwrap();
+    let fields = ["string[]?", "u8? in 0..3", "u8 (required)"];
+    assert_eq!(details[..3], fields);
+    let found = describe(
+        "level",
+        Pos::START,
+        false,
+        Some(&outline),
+        &Mount::default(),
+    )
+    .unwrap();
     assert_eq!(found.code, "u8? level in 0..3");
     assert_eq!(found.note, Some("Optional: left out if it is not set."));
     // The mark does not hide the path after it.
@@ -322,7 +337,7 @@ fn knows_lists_of_objects() {
     let outline = Outline::new(template).unwrap();
     let names = |text: &str, is_template| {
         let (text, pos) = split(text);
-        let found = suggest(&text, pos, is_template, Some(&outline));
+        let found = suggest(&text, pos, is_template, Some(&outline), &Mount::default());
         let names: Vec<String> = found.into_iter().map(|s| s.name).collect();
         names.join(" ")
     };
@@ -334,19 +349,26 @@ fn knows_lists_of_objects() {
         "addresses = [{ inner = [{ x = 1; }]; |",
         "addresses = [{ inner = [{ x = 1; }, {}] }, {}, { | }]",
     ] {
-        assert_eq!(names(text, false), fields, "{text}");
+        assert_eq!(names(text, false), format!("{fields} import"), "{text}");
     }
-    assert_eq!(names("addresses = [{ inner = [{ |", false), "x");
-    assert_eq!(names("routes.a = [{ |", false), "port");
-    assert_eq!(names("routes = { a = [{ |", false), "port");
+    assert_eq!(names("addresses = [{ inner = [{ |", false), "x import");
+    assert_eq!(names("routes.a = [{ |", false), "port import");
+    assert_eq!(names("routes = { a = [{ |", false), "port import");
     // After a list, the fields around it come next.
-    let outside = "base addresses routes local";
+    let outside = "base addresses routes local import";
     assert_eq!(names("addresses = [{ inner = [{}]; }]; |", false), outside);
     assert_eq!(names("routes { a = [{}] } |", false), outside);
-    // Only `[{ ... }]` fits here, and nothing fits between two items.
+    // Only `[{ ... }]` fits here, or an import instead of a block.
     assert_eq!(names("addresses = |", false), "");
-    assert_eq!(names("addresses = [|", false), "");
-    assert_eq!(names("addresses = [{}, |", false), "");
+    assert_eq!(names("addresses = [|", false), "import");
+    assert_eq!(names("addresses = [{}, |", false), "import");
+    assert_eq!(names("addresses = [{} |", false), "");
+    assert_eq!(names("addresses = [import(\"./a\"), |", false), "import");
+    assert_eq!(
+        names("addresses = [import(\"./a\"), { |", false),
+        format!("{fields} import")
+    );
+    assert_eq!(names("addresses = [|", true), "");
     // Values can use the fields around the list.
     assert!(names("addresses = [{ prefix = |", false).contains("address prefix inner base"));
     // In the template, the block describes the items.
@@ -354,7 +376,7 @@ fn knows_lists_of_objects() {
 
     let hover = |text: &str| {
         let (text, pos) = split(text);
-        let found = describe(&text, pos, false, Some(&outline)).unwrap();
+        let found = describe(&text, pos, false, Some(&outline), &Mount::default()).unwrap();
         (found.code, found.note.unwrap_or(""), found.comment)
     };
     let comment = |text: &str| Some(text.to_string());
@@ -394,13 +416,133 @@ fn survives_every_position() {
                     };
                     for is_template in [false, true] {
                         for outline in [None, Some(&outline)] {
-                            suggest(text, pos, is_template, outline);
-                            describe(text, pos, is_template, outline);
-                            declarations(text, pos, is_template, outline);
+                            suggest(text, pos, is_template, outline, &Mount::default());
+                            describe(text, pos, is_template, outline, &Mount::default());
+                            declarations(text, pos, is_template, outline, &Mount::default());
                         }
                     }
                 }
             }
         }
+    }
+}
+
+/// Where a config puts the one file that it imports.
+fn mount(main: &str) -> Mount {
+    let files = ConfigFiles::read("main".into(), main, |path| {
+        Ok((path.to_path_buf(), Vec::new()))
+    });
+    files.mount(1).unwrap()
+}
+
+#[test]
+fn starts_from_the_place_of_the_import() {
+    let outline = Outline::new(TEMPLATE).unwrap();
+    let names = |main: &str, text: &str| {
+        let (text, pos) = split(text);
+        let found = suggest(&text, pos, false, Some(&outline), &mount(main));
+        let names: Vec<String> = found.into_iter().map(|s| s.text).collect();
+        names.join(" ")
+    };
+    let here = "import(\"./a\");";
+    let small = "profiles.small = import(\"./a\");";
+    assert_eq!(names(here, "|"), ROOT);
+    let start = "name distance level on local import";
+    for main in [
+        small,
+        "profiles.[small, large] { level = 1; import(\"./a\"); }",
+        "memory = 1; profiles.other { import(\"./a\"); }",
+    ] {
+        assert_eq!(names(main, "|"), start, "{main}");
+        assert_eq!(names(main, "level = 1; na|"), start, "{main}");
+    }
+    assert_eq!(names("video { import(\"./a\") }", "size { |"), "w h import");
+    assert_eq!(names("profiles = import(\"./a\");", "small.|"), PROFILE);
+
+    // Values can use the fields around the import, and locals start there too.
+    let fields = "name distance level on memory profiles video volume";
+    assert_eq!(
+        names(small, "local u8 x = 1; on = |"),
+        format!("true false x label {fields} $key")
+    );
+    assert_eq!(
+        names(small, "local u8 x = |"),
+        format!("true false x label {fields}")
+    );
+    assert_eq!(names(small, "level = video.size.|"), "w h");
+
+    let (text, pos) = split("dist|ance = 1;");
+    let found = describe(&text, pos, false, Some(&outline), &mount(small)).unwrap();
+    assert_eq!(found.code, "u8 profiles.small.distance");
+    let found = declarations(&text, pos, false, Some(&outline), &mount(small));
+    assert_eq!(found[0].pos, Pos { line: 8, col: 8 });
+}
+
+#[test]
+fn finds_mounts() {
+    // Through other files, which are all read before.
+    let files = ConfigFiles::read(
+        "main".into(),
+        "a = 1; import(\"./none\"); video = import(\"./middle\");",
+        |path| {
+            let text = match path.file_name().unwrap().to_str().unwrap() {
+                "middle" => "import(\"./none\"); size { import(\"./last\"); }",
+                _ => "",
+            };
+            let path = path.file_name().unwrap().into();
+            Ok((path, text.into()))
+        },
+    );
+    let index = |name: &str| {
+        let mut files = files.files().iter();
+        files
+            .position(|file| file.path.to_str() == Some(name))
+            .unwrap()
+    };
+    let outline = Outline::new(TEMPLATE).unwrap();
+    for (file, expected) in [
+        ("main", "memory"),
+        ("none", "memory"),
+        ("middle", "scale"),
+        ("last", "w"),
+    ] {
+        let mount = files.mount(index(file)).unwrap();
+        let found = suggest("", Pos::START, false, Some(&outline), &mount);
+        assert_eq!(found[0].name, expected);
+    }
+}
+
+#[test]
+fn describes_import() {
+    let text = "import(\"./a\"); import = import;";
+    let describe = |col| {
+        let pos = Pos { line: 1, col };
+        describe(text, pos, false, None, &Mount::default())
+    };
+    assert_eq!(describe(3).unwrap().code, "import(\"./other.slcf\")");
+    assert_eq!(describe(17), None);
+    assert_eq!(describe(26), None);
+}
+
+#[test]
+fn finds_paths_in_imports() {
+    let found =
+        import_paths("import(\"./é\"); a = [import ( \"b\" + ]; x = \"import(\"; $ import(\"c\")");
+    let found: Vec<_> = found
+        .iter()
+        .map(|i| (i.path.as_str(), i.start.col, i.end.col))
+        .collect();
+    assert_eq!(found, [("./é", 8, 13), ("b", 30, 33)]);
+
+    for (marked, expected) in [
+        ("import(\"|", Some("")),
+        ("a = [import(\"./b/c|\")];", Some("./b/c")),
+        ("import(\"./a\"|)", None),
+        ("import(\"./a\"); x = \"b|\"", None),
+        ("// import(\"./a|", None),
+        ("import(|", None),
+    ] {
+        let (text, pos) = split(marked);
+        assert_eq!(unfinished_import(&text, pos), expected, "{marked}");
     }
 }

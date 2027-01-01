@@ -10,6 +10,9 @@ A config is checked against the template with the same name in the same folder:
 `game.slcf` uses `game.slcft`. For configs without one, set the `template` option.
 If there is no template at all, only the syntax is checked.
 
+A config that another one imports is checked as part of that one, if it is in the folder
+that is open in the editor. Suggestions then start from the place of the import.
+
 ## VS Code
 
 See [vscode](vscode/README.md). It also adds syntax highlighting.

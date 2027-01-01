@@ -8,6 +8,7 @@
       "patterns": [
         { "include": "#comment" },
         { "include": "#return" },
+        { "include": "#import" },
         { "include": "#value" },
         { "include": "#range" },
         { "include": "#keyword" },
@@ -38,6 +39,10 @@
       "beginCaptures": { "0": { "name": "keyword.control.return.sealconf" } },
       "end": "(?=[;{}])",
       "patterns": [{ "include": "#expression" }]
+    },
+    "import": {
+      "name": "keyword.control.import.sealconf",
+      "match": "\\bimport\\b(?=\\s*\\()"
     },
     "range": {
       "begin": "\\bin\\b",
@@ -71,6 +76,7 @@
         { "include": "#comment" },
         { "include": "#string" },
         { "include": "#number" },
+        { "include": "#import" },
         { "name": "variable.language.key.sealconf", "match": "\\$key\\b" },
         { "include": "#keyword" },
         {

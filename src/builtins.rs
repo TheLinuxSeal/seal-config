@@ -16,6 +16,8 @@ pub struct Builtin {
     pub name: &'static str,
     pub params: &'static [(&'static str, ValueType)],
     pub result: ValueType,
+    /// For editors.
+    pub description: &'static str,
     /// Gets one value for each parameter, already converted to its type. The result
     /// must have the type `result`.
     pub run: fn(&[Val]) -> Result<Val, String>,
@@ -26,6 +28,10 @@ const FUNCTIONS: &[Builtin] = &[];
 
 #[cfg(test)]
 const FUNCTIONS: &[Builtin] = &[test::REPEAT];
+
+pub fn all() -> impl Iterator<Item = &'static Builtin> {
+    FUNCTIONS.iter()
+}
 
 pub fn find(name: &str) -> Option<&'static Builtin> {
     FUNCTIONS.iter().find(|function| function.name == name)
@@ -49,6 +55,7 @@ mod test {
             ("times", single(Scalar::U8)),
         ],
         result: single(Scalar::String),
+        description: "Repeats a text.",
         run: |args| match args {
             [Val::String(_), Val::Int(0)] => Err("`times` is 0".to_string()),
             [Val::String(text), Val::Int(times)] => {
@@ -100,6 +107,19 @@ mod test {
             let error = compile("string a;", &format!("a = {value};"));
             assert!(error.ends_with(message), "{error}");
         }
+    }
+
+    #[test]
+    fn editors_know_them() {
+        let pos = |col| crate::Pos { line: 1, col };
+        let mount = crate::Mount::default();
+        let text = "x = repeat(\"x\", 2);";
+        let found = crate::describe(text, pos(6), false, None, &mount).unwrap();
+        assert_eq!(found.code, "string repeat(string text, u8 times)");
+        assert_eq!(found.comment.unwrap(), "Repeats a text.");
+        assert_eq!(crate::declarations(text, pos(6), false, None, &mount), []);
+        let found = crate::suggest("x = ", pos(5), false, None, &mount);
+        assert!(found.iter().any(|found| found.name == "repeat"));
     }
 
     #[test]

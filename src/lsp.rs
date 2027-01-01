@@ -3,9 +3,12 @@
 //!
 //! <https://microsoft.github.io/language-server-protocol/>
 
-use sealconf::{ConfigFiles, Declaration, Diagnostic, Error, Outline, Pos, Source, SuggestionKind};
+use crate::folder::{Configs, Importer, imports};
+use sealconf::{
+    ConfigFiles, Declaration, Diagnostic, Error, Mount, Outline, Pos, Source, SuggestionKind,
+};
 use serde_json::{Value, json};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::{self, BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -14,6 +17,9 @@ use std::sync::mpsc;
 
 const ERROR: u8 = 1;
 const INFORMATION: u8 = 3;
+
+/// The most configs to check an imported file with.
+const MAX_IMPORTERS: usize = 20;
 
 // Error codes from JSON-RPC and LSP.
 const PARSE_ERROR: i32 = -32700;
@@ -100,6 +106,8 @@ enum Kind {
 struct Document {
     /// `None` if the document is not a file, such as one that was never saved.
     path: Option<PathBuf>,
+    /// The same without symbolic links.
+    real: Option<PathBuf>,
     /// `None` for files that are not checked, such as compiled ones.
     kind: Option<Kind>,
     text: String,
@@ -107,10 +115,20 @@ struct Document {
     /// For templates: what the last version without mistakes declared. Files have
     /// mistakes most of the time while they are being edited.
     outline: Option<Rc<Outline>>,
+    /// For configs: the paths in its imports.
+    imports: Vec<String>,
+    /// For imported configs: where the contents went when it was last checked, in case
+    /// the file that imports it has a mistake now.
+    mount: Mount,
+    /// For configs: every file that the last check read.
+    sources: HashSet<PathBuf>,
 }
 
 impl Document {
     fn set_text(&mut self, text: &str, version: &Value) {
+        if self.kind == Some(Kind::Config) {
+            self.imports = imports(text);
+        }
         self.text = text.to_string();
         self.version = version.clone();
         if self.kind == Some(Kind::Template)
@@ -133,6 +151,7 @@ struct Server {
     root: Option<PathBuf>,
     /// The template for configs that have none of their own, from the settings.
     default_template: Option<PathBuf>,
+    configs: Configs,
     /// Whether the editor can show other places next to a mistake.
     related: bool,
     /// Whether the editor can show formatted descriptions.
@@ -148,6 +167,7 @@ struct Located<'a> {
     /// The URI and text of the template, which is the document itself if that is one.
     template: Option<(String, String)>,
     outline: Option<Rc<Outline>>,
+    mount: Mount,
 }
 
 /// A template that a config is checked against.
@@ -155,6 +175,22 @@ struct Template {
     uri: String,
     name: String,
     text: Result<String, String>,
+}
+
+/// One of the configs that a file is part of: itself, or one that imports it.
+struct View {
+    template: Template,
+    config: ConfigFiles,
+    /// The index of the file in the config. `None` if the config has mistakes that hide
+    /// its import.
+    file: Option<usize>,
+}
+
+impl View {
+    /// Where the contents of the file go.
+    fn mount(&self) -> Option<Mount> {
+        self.config.mount(self.file?)
+    }
 }
 
 impl Server {
@@ -184,7 +220,7 @@ impl Server {
                             "positionEncoding": "utf-16",
                             // Editors send the whole text after every change.
                             "textDocumentSync": { "openClose": true, "change": 1 },
-                            "completionProvider": { "triggerCharacters": [".", "["] },
+                            "completionProvider": { "triggerCharacters": [".", "[", "/"] },
                             "definitionProvider": true,
                             "hoverProvider": true,
                         },
@@ -258,12 +294,19 @@ impl Server {
                 let Some(text) = document["text"].as_str() else {
                     return;
                 };
+                let path = uri_to_path(uri);
                 let mut opened = Document {
-                    path: uri_to_path(uri),
+                    real: path
+                        .as_ref()
+                        .map(|path| sealconf::real_path(path).unwrap_or_else(|_| path.clone())),
+                    path,
                     kind: kind_of(uri),
                     text: String::new(),
                     version: Value::Null,
                     outline: None,
+                    imports: Vec::new(),
+                    mount: Mount::default(),
+                    sources: HashSet::new(),
                 };
                 opened.set_text(text, &document["version"]);
                 self.documents.insert(uri.to_string(), opened);
@@ -273,8 +316,14 @@ impl Server {
                 let changes = params["contentChanges"].as_array();
                 let text = changes.and_then(|all| all.last()?["text"].as_str());
                 if let (Some(opened), Some(text)) = (self.documents.get_mut(uri), text) {
+                    let before = opened.imports.clone();
                     opened.set_text(text, &document["version"]);
-                    self.mark_changed(uri);
+                    if before == opened.imports {
+                        self.mark_changed(uri);
+                    } else {
+                        // This may change what other files are part of.
+                        self.mark_all_changed();
+                    }
                 }
             }
             "textDocument/didClose" => {
@@ -291,7 +340,10 @@ impl Server {
                     self.mark_all_changed();
                 }
             }
-            "workspace/didChangeWatchedFiles" => self.mark_all_changed(),
+            "workspace/didChangeWatchedFiles" => {
+                self.configs.forget();
+                self.mark_all_changed();
+            }
             _ => {}
         }
     }
@@ -302,11 +354,20 @@ impl Server {
 
     /// Marks a document for checking, and the configs that may depend on it.
     fn mark_changed(&mut self, uri: &str) {
-        let kind = self.documents.get(uri).and_then(|document| document.kind);
-        match kind {
+        let Some(document) = self.documents.get(uri) else {
+            return;
+        };
+        match document.kind {
             Some(Kind::Template) => self.mark_all_changed(),
             Some(Kind::Config) => {
-                self.changed.insert(uri.to_string());
+                let Some(path) = &document.real else {
+                    self.changed.insert(uri.to_string());
+                    return;
+                };
+                let depends = |document: &Document| document.sources.contains(path);
+                let depending = self.documents.iter().filter(|(_, other)| depends(other));
+                let uris = depending.map(|(uri, _)| uri.clone());
+                self.changed.extend(uris.chain([uri.to_string()]));
             }
             None => {}
         }
@@ -317,12 +378,23 @@ impl Server {
             let Some(document) = self.documents.get(&uri) else {
                 continue;
             };
+            let version = document.version.clone();
             let found = match document.kind {
                 Some(Kind::Template) => self.check_template(document),
-                Some(Kind::Config) => self.check_config(&uri, document),
+                Some(Kind::Config) => {
+                    let views = self.views(document);
+                    let found = self.check_config(&uri, document, &views);
+                    let files = views.iter().flat_map(|view| view.config.files());
+                    let sources = files.map(|file| file.path.clone()).collect();
+                    let mount = views.first().and_then(View::mount);
+                    if let Some(document) = self.documents.get_mut(&uri) {
+                        document.sources = sources;
+                        document.mount = mount.unwrap_or(std::mem::take(&mut document.mount));
+                    }
+                    found
+                }
                 None => continue,
             };
-            let version = document.version.clone();
             self.publish(&uri, &version, &found);
         }
     }
@@ -331,11 +403,17 @@ impl Server {
         let uri = params["textDocument"]["uri"].as_str()?;
         let document = self.documents.get(uri)?;
         let is_template = document.kind? == Kind::Template;
-        let template = if is_template {
-            Some((uri.to_string(), document.text.clone()))
+        let (template, mount) = if is_template {
+            let template = (uri.to_string(), document.text.clone());
+            (Some(template), Mount::default())
         } else {
-            let found = self.find_template(document);
-            found.and_then(|found| Some((found.uri, found.text.ok()?)))
+            let view = self.views(document).into_iter().next();
+            let mount = view.as_ref().and_then(View::mount);
+            let template = view.map(|view| view.template);
+            (
+                template.and_then(|found| Some((found.uri, found.text.ok()?))),
+                mount.unwrap_or_else(|| document.mount.clone()),
+            )
         };
         let outline = template
             .as_ref()
@@ -350,12 +428,19 @@ impl Server {
             is_template,
             template,
             outline,
+            mount,
         })
     }
 
     fn suggest(&self, params: &Value) -> Option<Vec<Value>> {
         let at = self.locate(params)?;
-        let found = sealconf::suggest(at.text, at.pos, at.is_template, at.outline.as_deref());
+        if !at.is_template
+            && let Some(typed) = sealconf::unfinished_import(at.text, at.pos)
+        {
+            return self.suggest_files(&at, typed);
+        }
+        let outline = at.outline.as_deref();
+        let found = sealconf::suggest(at.text, at.pos, at.is_template, outline, &at.mount);
         let show = |(index, suggestion): (usize, &sealconf::Suggestion)| {
             let kind = match suggestion.kind {
                 SuggestionKind::Function => 3,
@@ -380,9 +465,59 @@ impl Server {
         Some(found.iter().enumerate().map(show).collect())
     }
 
+    /// Suggests the folders and configs that the path of an import could lead to.
+    fn suggest_files(&self, at: &Located, typed: &str) -> Option<Vec<Value>> {
+        let own = self.documents.get(&at.uri)?.real.as_ref()?;
+        let (folder, name) = match typed.rsplit_once('/') {
+            Some((folder, name)) if folder.starts_with('.') => (format!("{folder}/"), name),
+            Some(_) => return None,
+            None => (String::new(), typed),
+        };
+        let mut found = Vec::new();
+        if folder.is_empty() {
+            found.extend([("./".to_string(), true), ("../".to_string(), true)]);
+        } else {
+            for entry in std::fs::read_dir(own.parent()?.join(&folder))
+                .ok()?
+                .flatten()
+            {
+                let Ok(name) = entry.file_name().into_string() else {
+                    continue;
+                };
+                let path = entry.path();
+                if path.is_dir() && !name.starts_with('.') {
+                    found.push((name + "/", true));
+                } else if name.ends_with(".slcf")
+                    && sealconf::real_path(&path).is_ok_and(|path| path != *own)
+                {
+                    found.push((name, false));
+                }
+            }
+        }
+        found.sort();
+        let start = Pos {
+            line: at.pos.line,
+            col: at.pos.col - name.chars().count(),
+        };
+        let replaced = json!({
+            "start": range(at.text, start)["start"],
+            "end": range(at.text, at.pos)["start"],
+        });
+        let show = |(name, is_folder): (String, bool)| {
+            json!({
+                "label": name,
+                "kind": if is_folder { 19 } else { 17 },
+                "filterText": name,
+                "textEdit": { "range": replaced, "newText": name },
+            })
+        };
+        Some(found.into_iter().map(show).collect())
+    }
+
     fn describe(&self, params: &Value) -> Option<Value> {
         let at = self.locate(params)?;
-        let found = sealconf::describe(at.text, at.pos, at.is_template, at.outline.as_deref())?;
+        let outline = at.outline.as_deref();
+        let found = sealconf::describe(at.text, at.pos, at.is_template, outline, &at.mount)?;
         let mut value = found.code;
         if self.markdown {
             value = format!("```sealconf\n{value}\n```");
@@ -406,8 +541,13 @@ impl Server {
 
     fn declarations(&self, params: &Value) -> Option<Vec<Value>> {
         let at = self.locate(params)?;
+        if !at.is_template
+            && let Some(file) = self.imported_file(&at)
+        {
+            return Some(vec![file]);
+        }
         let outline = at.outline.as_deref();
-        let found = sealconf::declarations(at.text, at.pos, at.is_template, outline);
+        let found = sealconf::declarations(at.text, at.pos, at.is_template, outline, &at.mount);
         let show = |place: &Declaration| {
             let (uri, text) = match &at.template {
                 Some((uri, text)) if place.in_template => (uri, text.as_str()),
@@ -418,6 +558,19 @@ impl Server {
         Some(found.iter().map(show).collect())
     }
 
+    /// The start of the file that the import at a position leads to.
+    fn imported_file(&self, at: &Located) -> Option<Value> {
+        let imports = sealconf::import_paths(at.text);
+        let here = |import: &&sealconf::ImportPath| import.start <= at.pos && at.pos <= import.end;
+        let import = imports.iter().find(here)?;
+        let folder = self.documents.get(&at.uri)?.real.as_ref()?.parent()?;
+        let path = sealconf::real_path(&folder.join(&import.path)).ok()?;
+        path.is_file().then(|| {
+            let start = json!({ "line": 0, "character": 0 });
+            json!({ "uri": self.uri_of(&path), "range": { "start": start, "end": start } })
+        })
+    }
+
     fn check_template(&self, document: &Document) -> Vec<Value> {
         let result =
             sealconf::parse_template(&document.text).and_then(|ast| sealconf::check_template(&ast));
@@ -425,26 +578,69 @@ impl Server {
         result.err().map(show).into_iter().collect()
     }
 
-    fn check_config(&self, uri: &str, document: &Document) -> Vec<Value> {
+    /// Checks a config as part of every config that it belongs to.
+    fn check_config(&self, uri: &str, document: &Document, views: &[View]) -> Vec<Value> {
         let text = &document.text;
-        let Some(template) = self.find_template(document) else {
-            // Without a template, only the syntax can be checked. Say so, or it
-            // would look as if the config had no mistakes.
-            let (pos, level, message) = match sealconf::parse_config(text) {
-                Err(error) => (error.pos, ERROR, error.message),
-                Ok(_) => {
-                    let name = match &document.path {
-                        Some(path) => format!("`{}`", file_name(&path.with_extension("slcft"))),
-                        None => "a template".to_string(),
-                    };
-                    let message = format!(
-                        "only the syntax was checked, because {name} was not found next to this file"
-                    );
-                    (Pos::START, INFORMATION, message)
-                }
-            };
-            return vec![diagnostic(text, pos, level, &message)];
+        let syntax = sealconf::parse_config(text).err();
+        let only_syntax = |reason: &str| match &syntax {
+            Some(error) => diagnostic(text, error.pos, ERROR, &error.message),
+            // Say so, or it would look as if the config had no mistakes.
+            None => {
+                let message = format!("only the syntax was checked, because {reason}");
+                diagnostic(text, Pos::START, INFORMATION, &message)
+            }
         };
+        if views.is_empty() {
+            let name = match &document.path {
+                Some(path) => format!("`{}`", file_name(&path.with_extension("slcft"))),
+                None => "a template".to_string(),
+            };
+            return vec![only_syntax(&format!(
+                "{name} was not found next to this file"
+            ))];
+        }
+
+        // The same mistake often appears in several views.
+        let mut found: Vec<(Value, Vec<String>)> = Vec::new();
+        for view in views {
+            let name = file_name(&view.config.files()[0].path);
+            for value in self.check_view(uri, text, view, &only_syntax) {
+                match found.iter_mut().find(|(other, _)| {
+                    ["range", "message"]
+                        .iter()
+                        .all(|key| other[key] == value[key])
+                }) {
+                    Some((_, names)) => names.push(name.clone()),
+                    None => found.push((value, vec![name.clone()])),
+                }
+            }
+        }
+        let show = |(mut value, names): (Value, Vec<String>)| {
+            if names.len() < views.len()
+                && let Some(message) = value["message"].as_str()
+            {
+                let first_line = message.find('\n').unwrap_or(message.len());
+                let (problem, notes) = message.split_at(first_line);
+                let names = names.join(", ");
+                let message = format!("{problem} (when imported by {names}){notes}");
+                value["message"] = message.into();
+            }
+            value
+        };
+        found.into_iter().map(show).collect()
+    }
+
+    /// Finds the mistakes of a config that have to do with one of its files.
+    fn check_view(
+        &self,
+        uri: &str,
+        text: &str,
+        view: &View,
+        only_syntax: &dyn Fn(&str) -> Value,
+    ) -> Vec<Value> {
+        let View {
+            template, config, ..
+        } = view;
         let template_text = match &template.text {
             Ok(text) => text,
             Err(reason) => {
@@ -452,46 +648,172 @@ impl Server {
                 return vec![diagnostic(text, Pos::START, ERROR, &message)];
             }
         };
-        let config = self.read_imports(document);
-        match sealconf::load_files(template_text, &config) {
-            Ok(_) => Vec::new(),
-            Err(errors) => errors
-                .iter()
-                .map(|error| self.config_diagnostic(uri, &config, &template, template_text, error))
-                .collect(),
+        let name = |file: usize| file_name(&config.files()[file].path);
+        let Some(file) = view.file else {
+            let reason = format!("`{}`, which imports this file, has a mistake", name(0));
+            return vec![only_syntax(&reason)];
+        };
+        let Err(errors) = sealconf::load_files(template_text, config) else {
+            return Vec::new();
+        };
+        let concerns = |error: &&Diagnostic| {
+            file == 0
+                || error.source == Source::Config(file)
+                || error.notes.iter().any(|note| note.file == file)
+        };
+        let mut found: Vec<Value> = errors
+            .iter()
+            .filter(concerns)
+            .map(|error| self.config_diagnostic(uri, view, file, template_text, error))
+            .collect();
+        // Nothing else is checked until these mistakes are corrected.
+        let stopped = match errors.first() {
+            _ if file == 0 || !found.is_empty() => None,
+            Some(error) if error.source == Source::Template && error.notes.is_empty() => {
+                Some(template.name.clone())
+            }
+            _ => match config.errors().first().map(|error| error.source) {
+                Some(Source::Config(file)) => Some(name(file)),
+                _ => None,
+            },
+        };
+        if let Some(name) = stopped {
+            found.push(only_syntax(&format!("`{name}` has a mistake")));
         }
+        found
     }
 
-    /// Reads what a config imports, preferring what is open in the editor over what is
-    /// saved.
-    fn read_imports(&self, config: &Document) -> ConfigFiles {
-        let Some(path) = &config.path else {
-            return ConfigFiles::single(&config.text);
+    /// Finds the configs that a config belongs to. A config with a template of its own
+    /// belongs only to itself. Empty if there is no template.
+    fn views(&self, document: &Document) -> Vec<View> {
+        let own = |path: &PathBuf| self.read_template(&path.with_extension("slcft"), false);
+        let default = || self.read_template(self.default_template.as_deref()?, true);
+        let alone = |template| View {
+            template,
+            config: self.read_files(document.real.as_ref(), &document.text),
+            file: Some(0),
         };
-        let path = path.canonicalize().unwrap_or_else(|_| path.clone());
-        ConfigFiles::read(path, &config.text, |path| {
+        if let Some(template) = document.path.as_ref().and_then(own) {
+            return vec![alone(template)];
+        }
+        let mut views = Vec::new();
+        for root in document.real.iter().flat_map(|path| self.roots(path)) {
+            let Some(template) = own(&root).or_else(default) else {
+                continue;
+            };
+            let Some(text) = self.read_text(&root) else {
+                continue;
+            };
+            let config = self.read_files(Some(&root), &text);
+            let files = config.files();
+            let file = files
+                .iter()
+                .position(|file| Some(&file.path) == document.real.as_ref());
+            views.push(View {
+                template,
+                config,
+                file,
+            });
+        }
+        if views.is_empty() {
+            views.extend(default().map(alone));
+        }
+        views
+    }
+
+    /// Finds the configs that import a file, directly or through others, and that
+    /// either have a template of their own or are not imported themselves.
+    fn roots(&self, file: &Path) -> Vec<PathBuf> {
+        let configs = self.importers(file);
+        let mut roots = BTreeSet::new();
+        let mut seen = HashSet::from([file.to_path_buf()]);
+        let mut queue = vec![file.to_path_buf()];
+        while let Some(file) = queue.pop() {
+            let mut is_imported = false;
+            for importer in configs.iter().filter(|config| config.leads_to(&file)) {
+                is_imported = true;
+                if !seen.insert(importer.path.clone()) {
+                    continue;
+                }
+                if importer.path.with_extension("slcft").is_file() {
+                    roots.insert(importer.path.clone());
+                } else {
+                    queue.push(importer.path.clone());
+                }
+            }
+            if !is_imported && seen.len() > 1 {
+                roots.insert(file);
+            }
+        }
+        roots.remove(file);
+        roots.into_iter().take(MAX_IMPORTERS).collect()
+    }
+
+    /// The configs that could import a file, as they are in the editor if they are open.
+    fn importers(&self, file: &Path) -> Vec<Importer> {
+        let mut found = self.configs.around(file, self.root.as_deref());
+        for document in self.documents.values() {
+            if let (Some(path), Some(Kind::Config)) = (&document.real, document.kind) {
+                found.retain(|importer| importer.path != *path);
+                found.push(Importer {
+                    path: path.clone(),
+                    imports: document.imports.clone(),
+                });
+            }
+        }
+        found
+    }
+
+    /// Reads a config and what it imports, preferring what is open in the editor over
+    /// what is saved.
+    fn read_files(&self, path: Option<&PathBuf>, text: &str) -> ConfigFiles {
+        let Some(path) = path else {
+            return ConfigFiles::single(text);
+        };
+        ConfigFiles::read(path.clone(), text, |path| {
             let (path, bytes) = sealconf::read_import(path)?;
-            let is_open = |document: &&Document| document.path.as_ref() == Some(&path);
-            let open = self.documents.values().find(is_open);
-            let bytes = open.map_or(bytes, |document| document.text.clone().into_bytes());
+            let open = self.open_file(&path);
+            let bytes = open.map_or(bytes, |(_, open)| open.text.clone().into_bytes());
             Ok((path, bytes))
         })
     }
 
+    fn read_text(&self, path: &Path) -> Option<String> {
+        match self.open_file(path) {
+            Some((_, document)) => Some(document.text.clone()),
+            None => std::fs::read_to_string(path).ok(),
+        }
+    }
+
+    /// The open document for a real path, with its URI.
+    fn open_file(&self, path: &Path) -> Option<(&String, &Document)> {
+        let mut documents = self.documents.iter();
+        documents.find(|(_, document)| document.real.as_deref() == Some(path))
+    }
+
+    fn uri_of(&self, path: &Path) -> String {
+        self.open_file(path)
+            .map_or_else(|| path_to_uri(path), |(uri, _)| uri.clone())
+    }
+
+    /// Shows a mistake in one of the files of a config: where it is, or else where this
+    /// file led to it.
     fn config_diagnostic(
         &self,
-        uri: &str,
-        config: &ConfigFiles,
-        template: &Template,
+        own_uri: &str,
+        view: &View,
+        shown: usize,
         template_text: &str,
         found: &Diagnostic,
     ) -> Value {
-        let text = &config.files()[0].text;
+        let View {
+            template, config, ..
+        } = view;
+        let text = &config.files()[shown].text;
         let name = |file: usize| file_name(&config.files()[file].path);
         let error = &found.error;
-        // Where this file led to the mistake. For a mistake in an imported file, the
-        // last note is the import that leads to it.
-        let mut notes = found.notes.iter().filter(|note| note.file == 0);
+        // For a mistake in an imported file, the last note is the import that leads to it.
+        let mut notes = found.notes.iter().filter(|note| note.file == shown);
         let here = match found.source {
             Source::Template => notes.next(),
             Source::Config(_) => notes.next_back(),
@@ -499,37 +821,33 @@ impl Server {
         let here = here.map_or(Pos::START, |note| note.error.pos);
         let mut related = Vec::new();
         let mut places = Vec::new();
+        let mut elsewhere = |uri: String, text: &str, error: &Error| {
+            related.push(json!({
+                "location": { "uri": uri, "range": range(text, error.pos) },
+                "message": error.message,
+            }));
+        };
+        let uri = |file: usize| match file == shown {
+            true => own_uri.to_string(),
+            false => self.uri_of(&config.files()[file].path),
+        };
         let (pos, mut message) = match found.source {
-            Source::Config(0) => (error.pos, error.message.clone()),
-            // A mistake in an imported file: show it where this file imports it.
-            Source::Config(file) => (here, format!("{}:{error}", name(file))),
-            // A mistake in the template: show it where the config caused it.
+            Source::Config(file) if file == shown => (error.pos, error.message.clone()),
+            Source::Config(file) => {
+                elsewhere(uri(file), &config.files()[file].text, error);
+                (here, format!("{}:{error}", name(file)))
+            }
             Source::Template => {
-                related.push(json!({
-                    "location": {
-                        "uri": template.uri,
-                        "range": range(template_text, error.pos),
-                    },
-                    "message": error.message,
-                }));
-                let message = format!("{}:{}: {}", template.name, error.pos, error.message);
-                (here, message)
+                elsewhere(template.uri.clone(), template_text, error);
+                (here, format!("{}:{error}", template.name))
             }
         };
         for note in &found.notes {
-            let (uri, text, place) = match note.file {
-                0 => (uri.to_string(), text, String::new()),
-                file => {
-                    let imported = &config.files()[file];
-                    let place = format!("{}:", name(file));
-                    (path_to_uri(&imported.path), &imported.text, place)
-                }
-            };
-            related.push(json!({
-                "location": { "uri": uri, "range": range(text, note.error.pos) },
-                "message": note.error.message,
-            }));
-            places.push(format!("\nnote: {place}{}", note.error));
+            elsewhere(uri(note.file), &config.files()[note.file].text, &note.error);
+            places.push(match note.file == shown {
+                true => format!("\nnote: {}", note.error),
+                false => format!("\nnote: {}:{}", name(note.file), note.error),
+            });
         }
         if !self.related {
             message += &places.concat();
@@ -539,17 +857,6 @@ impl Server {
             result["relatedInformation"] = related.into();
         }
         result
-    }
-
-    /// Finds the template with the same name in the same folder, or else the one
-    /// from the settings.
-    fn find_template(&self, config: &Document) -> Option<Template> {
-        let own = config
-            .path
-            .as_ref()
-            .map(|path| path.with_extension("slcft"));
-        own.and_then(|path| self.read_template(&path, false))
-            .or_else(|| self.read_template(self.default_template.as_deref()?, true))
     }
 
     /// Reads a template, preferring what is open in the editor over what is saved.

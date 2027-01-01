@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE language>
-<language name="Seal Config" section="Configuration" version="2" kateversion="5.62"
+<language name="Seal Config" section="Configuration" version="3" kateversion="5.62"
           extensions="*.slcft;*.slcf;*.slcfc" casesensitive="1"
           author="TheLinuxSeal" license="MIT">
   <highlighting>
@@ -37,6 +37,7 @@
         <keyword attribute="Keyword" context="#stay" String="keywords"/>
         <keyword attribute="Constant" context="#stay" String="constants"/>
         <RegExpr attribute="Variable" context="#stay" String="\$key\b"/>
+        <RegExpr attribute="Keyword" context="#stay" String="\bimport(?=\s*\()"/>
         <RegExpr attribute="Function" context="#stay" String="\b[A-Za-z_][A-Za-z0-9_]*(?=\s*\()"/>
         <RegExpr attribute="Number" context="#stay" String="\b(?:0x[0-9A-Fa-f]+|[0-9]+(?:\.[0-9]+)?(?:[eE][-+]?[0-9]+)?)\b"/>
         <DetectIdentifier/>

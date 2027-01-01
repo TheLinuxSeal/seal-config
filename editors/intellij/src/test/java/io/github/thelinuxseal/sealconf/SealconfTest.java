@@ -89,6 +89,13 @@ public class SealconfTest extends BasePlatformTestCase {
         waitForMistakes(1);
         myFixture.completeBasic();
         assertContainsElements(myFixture.getLookupElementStrings(), "level", "lives", "local");
+
+        myFixture.addFileToProject("main.slcft", "obj video { u8 level; }");
+        myFixture.addFileToProject("main.slcf", "video = import(\"./parts/part.slcf\");");
+        myFixture.configureFromExistingVirtualFile(
+                myFixture.addFileToProject("parts/part.slcf", "level = 300;").getVirtualFile());
+        waitForMistakes(1);
+        assertTrue(mistakes().toString(), mistakes().get(0).contains("`video.level`: 300"));
     }
 
     public void testSettings() {

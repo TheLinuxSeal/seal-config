@@ -1,3 +1,4 @@
+mod folder;
 mod lsp;
 
 use sealconf::{ConfigFiles, Diagnostic, Error, Format, Node, Source};
@@ -147,9 +148,7 @@ struct Loaded {
 fn load(template_file: &Path, config_file: &Path) -> Result<Loaded, Vec<String>> {
     let (template, config) = (read(template_file)?, read(config_file)?);
     // Imports are relative to the real file. Something like a pipe has no real path.
-    let real = config_file
-        .canonicalize()
-        .unwrap_or_else(|_| config_file.to_path_buf());
+    let real = sealconf::real_path(config_file).unwrap_or_else(|_| config_file.to_path_buf());
     let config = ConfigFiles::read(real, &config, sealconf::read_import);
     let name = |file| show_file(&config, file, config_file);
     let show = |diagnostic: &Diagnostic| {
@@ -186,11 +185,7 @@ fn show_file(config: &ConfigFiles, file: usize, config_file: &Path) -> PathBuf {
         .and_then(|folder| path.strip_prefix(folder).ok());
     match inside {
         Some(inside) => config_file.with_file_name("").join(inside),
-        // Windows adds a prefix to real paths, which means nothing to most people.
-        None => match path.to_str().and_then(|path| path.strip_prefix(r"\\?\")) {
-            Some(path) if cfg!(windows) && !path.starts_with("UNC") => path.into(),
-            _ => path.clone(),
-        },
+        None => path.clone(),
     }
 }
 

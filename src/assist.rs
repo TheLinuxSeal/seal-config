@@ -5,7 +5,9 @@
 //! there in the template's outline.
 
 use crate::Pos;
-use crate::ast::Scalar;
+use crate::ast::{ConfigStmt, ExprKind, Scalar, Segment as AstSegment};
+use crate::builtins::{self, IMPORT};
+use crate::files::ConfigFiles;
 use crate::lexer::{Tok, Token, lex};
 use crate::outline::{Outline, Shape, ShapeKind, Source, until_value_end};
 use crate::parser::{is_reserved, show_key};
@@ -69,6 +71,122 @@ pub(crate) struct Definition {
     pub comment: Option<String>,
 }
 
+/// Where the contents of a file go: the path of the object that imports it. Empty for a
+/// file that is not imported.
+#[derive(Debug, Clone, Default)]
+pub struct Mount(Vec<Segment>);
+
+impl ConfigFiles {
+    /// The first place that imports a file of this config.
+    pub fn mount(&self, file: usize) -> Option<Mount> {
+        if file == 0 {
+            return Some(Mount::default());
+        }
+        let mut path = Vec::new();
+        self.find_mount(0, file, &mut path, &mut HashSet::new())
+            .then_some(Mount(path))
+    }
+
+    /// Looks in `from` and what it imports. If this finds the file, `path` leads to it.
+    fn find_mount(
+        &self,
+        from: usize,
+        file: usize,
+        path: &mut Vec<Segment>,
+        seen: &mut HashSet<usize>,
+    ) -> bool {
+        // Another import of the same file cannot lead to anything new.
+        seen.insert(from) && self.find_in(&self.files()[from].stmts, from, file, path, seen)
+    }
+
+    fn find_in(
+        &self,
+        stmts: &[ConfigStmt],
+        from: usize,
+        file: usize,
+        path: &mut Vec<Segment>,
+        seen: &mut HashSet<usize>,
+    ) -> bool {
+        let length = path.len();
+        for stmt in stmts {
+            let (steps, bodies): (_, Vec<&[ConfigStmt]>) = match stmt {
+                ConfigStmt::Import(import) => {
+                    let target = self.files()[from].imports.get(&import.path);
+                    if target.is_some_and(|&target| {
+                        target == file || self.find_mount(target, file, path, seen)
+                    }) {
+                        return true;
+                    }
+                    continue;
+                }
+                ConfigStmt::Block { path, body } => (&path.segments, vec![body]),
+                ConfigStmt::Assign { path, value } => match &value.kind {
+                    ExprKind::Objects(items) => {
+                        (&path.segments, items.iter().map(|i| &i.body[..]).collect())
+                    }
+                    _ => continue,
+                },
+                ConfigStmt::Local(_) | ConfigStmt::Function(_) => continue,
+            };
+            path.extend(steps.iter().map(|step| match step {
+                AstSegment::Key(key) => Segment::Key(key.name.clone()),
+                AstSegment::List(list) => Segment::List {
+                    keys: list.keys.iter().map(|key| key.name.clone()).collect(),
+                    star: false,
+                },
+            }));
+            if matches!(stmt, ConfigStmt::Assign { .. }) {
+                path.push(Segment::Item);
+            }
+            for body in bodies {
+                if self.find_in(body, from, file, path, seen) {
+                    return true;
+                }
+            }
+            path.truncate(length);
+        }
+        false
+    }
+}
+
+/// The path in an `import`, with its quotes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportPath {
+    pub path: String,
+    pub start: Pos,
+    pub end: Pos,
+}
+
+/// Finds the imports in a config, even if it has mistakes.
+pub fn import_paths(text: &str) -> Vec<ImportPath> {
+    let tokens = lex_valid_part(text);
+    let found = tokens.windows(3).filter_map(|tokens| match tokens {
+        [import, paren, path] if is_word(import, IMPORT) && paren.tok == Tok::LParen => {
+            let Tok::Str(name) = &path.tok else {
+                return None;
+            };
+            Some(ImportPath {
+                path: name.clone(),
+                start: path.pos,
+                end: path.end,
+            })
+        }
+        _ => None,
+    });
+    found.collect()
+}
+
+/// What has been typed of the path of an `import`, if the position is in one.
+pub fn unfinished_import(text: &str, pos: Pos) -> Option<&str> {
+    let before = &text[..Source::new(text, &[]).offset(pos)];
+    let quote = before.rfind('"')?;
+    let typed = &before[quote + 1..];
+    let tokens = lex(&before[..quote]).ok()?;
+    let in_import = matches!(tokens.as_slice(), [.., import, paren, _]
+        if is_word(import, IMPORT) && paren.tok == Tok::LParen);
+    (in_import && !typed.contains(['\n', '\\'])).then_some(typed)
+}
+
 /// One step of a path that is being written.
 #[derive(Debug, Clone)]
 enum Segment {
@@ -95,13 +213,19 @@ enum Place {
     },
     /// Part of a value.
     Value {
-        /// The field being set, or nothing in locals and functions.
+        /// The field being set. In locals and functions, the object that the file adds
+        /// to instead.
         field: Vec<Segment>,
+        in_field: bool,
+        /// Whether the value starts with `[`.
+        is_list: bool,
         /// The keys before this one, as in `a.b.`.
         before: Vec<String>,
         /// The parameters and variables of the function around it.
         names: Vec<Definition>,
     },
+    /// An item of a list of objects.
+    Item,
     Type,
     /// The start of a statement in a function.
     Body,
@@ -116,12 +240,13 @@ enum Frame {
 }
 
 /// Suggests what to write at a position in a template or config. `outline`
-/// describes the template, if it is known.
+/// describes the template, if it is known. `mount` is where the file's contents go.
 pub fn suggest(
     text: &str,
     pos: Pos,
     is_template: bool,
     outline: Option<&Outline>,
+    mount: &Mount,
 ) -> Vec<Suggestion> {
     let end = Source::new(text, &[]).offset(pos);
     // The extra token disappears if the cursor is in a comment, and causes an
@@ -147,11 +272,13 @@ pub fn suggest(
 
     let all = lex_valid_part(text);
     let source = Source::new(text, &all);
-    let Some(place) = place(&source, &tokens) else {
+    let Some(place) = place(&source, &tokens, mount) else {
         return Vec::new();
     };
     let mut out = Suggestions::default();
     match place {
+        Place::Item if !is_template => out.definition(import()),
+        Place::Item => {}
         Place::Type => out.types(),
         Place::Body => {
             out.keyword("return");
@@ -176,8 +303,11 @@ pub fn suggest(
                         .for_each(|child| out.shape(child));
                 }
             }
-            if first && !typed && path.is_empty() {
+            if first && !typed && path.len() == mount.0.len() {
                 out.keyword("local");
+            }
+            if first && !is_template {
+                out.definition(import());
             }
             if first && !typed && is_template {
                 out.keyword("obj");
@@ -186,20 +316,31 @@ pub fn suggest(
         }
         Place::Value {
             field,
+            in_field,
+            is_list,
             before,
             names,
         } => {
+            let object = object_of(&field, in_field);
             let root = outline.map(|outline| &outline.root);
             if !before.is_empty() {
-                let nodes = root.and_then(|root| resolve(root, &field, &before));
+                let nodes = root.and_then(|root| resolve(root, object, &before));
                 if let Some(node) = nodes.unwrap_or_default().first() {
                     node.children().iter().for_each(|child| out.shape(child));
                 }
                 return out.list;
             }
-            let target = root.map_or(Vec::new(), |root| find(root, &field));
-            if target.first().is_some_and(|node| node.item().is_some()) {
-                // Only `[{ ... }]` fits here.
+            let target = match root {
+                Some(root) if in_field => find(root, &field),
+                _ => Vec::new(),
+            };
+            let is_object = |node: &&Shape| matches!(node.kind, ShapeKind::Object { .. });
+            let items = target.first().is_some_and(|node| node.item().is_some());
+            if items || target.first().is_some_and(is_object) {
+                // Only blocks fit here, in a list or not.
+                if items == is_list && !is_template {
+                    out.definition(import());
+                }
                 return out.list;
             }
             let scalar = target.first().and_then(|node| match &node.kind {
@@ -216,16 +357,18 @@ pub fn suggest(
             for function in outline.iter().flat_map(|outline| &outline.functions) {
                 out.definition(function.clone());
             }
+            builtins::all().for_each(|function| out.definition(function.into()));
             if let Some(root) = root {
-                for object in enclosing(root, &field) {
+                for object in enclosing(root, object) {
                     object.children().iter().for_each(|child| out.shape(child));
                 }
             }
             let in_collection = |root| {
                 (0..field.len()).any(|n| {
-                    find(root, &field[..n])
-                        .first()
-                        .is_some_and(|n| n.is_collection())
+                    in_field
+                        && find(root, &field[..n])
+                            .first()
+                            .is_some_and(|n| n.is_collection())
                 })
             };
             if root.is_some_and(in_collection) {
@@ -248,8 +391,12 @@ enum Meaning<'o> {
         definition: Definition,
         in_template: bool,
     },
+    BuiltIn(Definition),
     /// Never empty. There are several if the path has key lists.
-    Nodes { path: String, nodes: Vec<&'o Shape> },
+    Nodes {
+        path: String,
+        nodes: Vec<&'o Shape>,
+    },
 }
 
 fn identify<'o>(
@@ -257,6 +404,7 @@ fn identify<'o>(
     pos: Pos,
     is_template: bool,
     outline: Option<&'o Outline>,
+    mount: &Mount,
 ) -> Option<Name<'o>> {
     let tokens = lex_valid_part(text);
     let source = Source::new(text, &tokens);
@@ -278,6 +426,9 @@ fn identify<'o>(
     };
     let next = tokens.get(index + 1);
     let called = next.is_some_and(|next| next.tok == Tok::LParen);
+    if called && name == IMPORT && !is_template {
+        return answer(Meaning::BuiltIn(import()));
+    }
     let defined = |names: Vec<Definition>| {
         let own = names.into_iter().chain(definitions(&source, is_template));
         let shared = outline.iter().flat_map(|outline| &outline.functions);
@@ -288,10 +439,14 @@ fn identify<'o>(
                 definition,
                 in_template,
             })
+            .or_else(|| {
+                let function = builtins::find(name).filter(|_| called)?;
+                Some(Meaning::BuiltIn(function.into()))
+            })
     };
     let root = outline.map(|outline| &outline.root);
 
-    let (path, nodes) = match place(&source, &tokens[..index])? {
+    let (path, nodes) = match place(&source, &tokens[..index], mount)? {
         Place::Key { .. } if called => return answer(defined(Vec::new())?),
         Place::Key { mut path, .. } => {
             path.push(Segment::Key(name.clone()));
@@ -300,8 +455,10 @@ fn identify<'o>(
         }
         Place::Value {
             field,
+            in_field,
             mut before,
             names,
+            ..
         } => {
             if before.is_empty() {
                 // A string in a value is only a string.
@@ -313,10 +470,10 @@ fn identify<'o>(
                 }
             }
             before.push(name.clone());
-            let nodes = resolve(root?, &field, &before)?;
+            let nodes = resolve(root?, object_of(&field, in_field), &before)?;
             (before.into_iter().map(Segment::Key).collect(), nodes)
         }
-        Place::Type | Place::Body => return None,
+        Place::Item | Place::Type | Place::Body => return None,
     };
     if nodes.is_empty() {
         return None;
@@ -335,10 +492,13 @@ pub fn describe(
     pos: Pos,
     is_template: bool,
     outline: Option<&Outline>,
+    mount: &Mount,
 ) -> Option<Description> {
-    let name = identify(text, pos, is_template, outline)?;
+    let name = identify(text, pos, is_template, outline, mount)?;
     let (code, note, comment) = match name.meaning {
-        Meaning::Definition { definition, .. } => (definition.code, None, definition.comment),
+        Meaning::Definition { definition, .. } | Meaning::BuiltIn(definition) => {
+            (definition.code, None, definition.comment)
+        }
         Meaning::Nodes { path, nodes } => {
             let node = nodes.first()?;
             // With several keys, only show what they have in common.
@@ -382,9 +542,10 @@ pub fn declarations(
     pos: Pos,
     is_template: bool,
     outline: Option<&Outline>,
+    mount: &Mount,
 ) -> Vec<Declaration> {
-    match identify(text, pos, is_template, outline).map(|name| name.meaning) {
-        None => Vec::new(),
+    match identify(text, pos, is_template, outline, mount).map(|name| name.meaning) {
+        None | Some(Meaning::BuiltIn(_)) => Vec::new(),
         Some(Meaning::Definition {
             definition,
             in_template,
@@ -534,19 +695,24 @@ fn find<'s>(root: &'s Shape, path: &[Segment]) -> Vec<&'s Shape> {
     nodes
 }
 
-/// The objects whose fields a value can name directly, from the inside out.
+/// The object in which a value starts to look for names.
+fn object_of(field: &[Segment], in_field: bool) -> &[Segment] {
+    &field[..field.len() - usize::from(in_field)]
+}
+
+/// The objects whose fields a value can name directly, from `object` outwards.
 /// Collections are left out, because their keys must not capture names.
-fn enclosing<'s>(root: &'s Shape, field: &[Segment]) -> Vec<&'s Shape> {
-    let parents = (0..field.len().max(1)).rev();
+fn enclosing<'s>(root: &'s Shape, object: &[Segment]) -> Vec<&'s Shape> {
+    let parents = (0..=object.len()).rev();
     parents
-        .filter_map(|length| find(root, &field[..length]).first().copied())
+        .filter_map(|length| find(root, &object[..length]).first().copied())
         .filter(|node| !node.is_collection())
         .collect()
 }
 
-/// Finds what `keys` refers to in the value of a field.
-fn resolve<'s>(root: &'s Shape, field: &[Segment], keys: &[String]) -> Option<Vec<&'s Shape>> {
-    let first = enclosing(root, field)
+/// Finds what `keys` refers to in a value in an object.
+fn resolve<'s>(root: &'s Shape, object: &[Segment], keys: &[String]) -> Option<Vec<&'s Shape>> {
+    let first = enclosing(root, object)
         .into_iter()
         .find_map(|object| object.child(&keys[0]))?;
     let rest: Vec<Segment> = keys[1..].iter().cloned().map(Segment::Key).collect();
@@ -562,8 +728,8 @@ fn lex_valid_part(text: &str) -> Vec<Token> {
 
 /// Works out what belongs after some tokens. Returns `None` if nothing does, or if
 /// it is not clear.
-fn place(source: &Source, tokens: &[Token]) -> Option<Place> {
-    let mut frames = vec![Frame::Block(Vec::new())];
+fn place(source: &Source, tokens: &[Token], mount: &Mount) -> Option<Place> {
+    let mut frames = vec![Frame::Block(mount.0.clone())];
     let mut start = 0;
     for (index, token) in tokens.iter().enumerate() {
         let statement = &tokens[start..index];
@@ -603,16 +769,20 @@ fn place(source: &Source, tokens: &[Token]) -> Option<Place> {
                 Some(first) if is_word(first, "return") => &statement[1..],
                 Some(_) => after_eq(statement)?,
             };
-            return value_place(value, Vec::new(), names);
+            return value_place(value, mount.0.clone(), false, names);
         }
-        Frame::List(_) | Frame::Unknown => return None,
+        Frame::List(_) => {
+            let after_comma = statement.last().is_some_and(|last| last.tok == Tok::Comma);
+            return after_comma.then_some(Place::Item);
+        }
+        Frame::Unknown => return None,
     };
     let is_local = statement
         .first()
         .is_some_and(|first| is_word(first, "local"));
     if is_local {
         return match after_eq(statement) {
-            Some(value) => value_place(value, Vec::new(), Vec::new()),
+            Some(value) => value_place(value, mount.0.clone(), false, Vec::new()),
             None if statement.len() == 1 => Some(Place::Type),
             None => None,
         };
@@ -624,7 +794,7 @@ fn place(source: &Source, tokens: &[Token]) -> Option<Place> {
         let (path, PathEnd::Key) = read_path(&rest[..path])? else {
             return None;
         };
-        return value_place(value, [prefix, path].concat(), Vec::new());
+        return value_place(value, [prefix, path].concat(), true, Vec::new());
     }
     let (path, end) = read_path(rest)?;
     let list = match end {
@@ -641,13 +811,25 @@ fn place(source: &Source, tokens: &[Token]) -> Option<Place> {
 }
 
 /// The path of the list of objects that starts here, if `{` comes after `a.b = [`.
+/// There can be imports in between.
 fn objects_start(outer: &Frame, statement: &[Token]) -> Option<Vec<Segment>> {
-    let (Frame::Block(prefix), [path @ .., eq, bracket]) = (outer, statement) else {
+    let Frame::Block(prefix) = outer else {
         return None;
     };
-    if eq.tok != Tok::Eq || bracket.tok != Tok::LBracket {
+    let [bracket, items @ ..] = after_eq(statement)? else {
+        return None;
+    };
+    let imports = |token: &Token| {
+        is_word(token, IMPORT)
+            || matches!(
+                token.tok,
+                Tok::LParen | Tok::Str(_) | Tok::RParen | Tok::Comma
+            )
+    };
+    if bracket.tok != Tok::LBracket || !items.iter().all(imports) {
         return None;
     }
+    let path = &statement[..statement.len() - items.len() - 2];
     match read_path(path)? {
         (path, PathEnd::Key) => Some([prefix.clone(), path].concat()),
         _ => None,
@@ -743,7 +925,19 @@ fn read_path(tokens: &[Token]) -> Option<(Vec<Segment>, PathEnd)> {
 }
 
 /// The place at the end of an unfinished value.
-fn value_place(value: &[Token], field: Vec<Segment>, names: Vec<Definition>) -> Option<Place> {
+fn value_place(
+    value: &[Token],
+    field: Vec<Segment>,
+    in_field: bool,
+    names: Vec<Definition>,
+) -> Option<Place> {
+    if let [.., import, paren] = value
+        && is_word(import, IMPORT)
+        && paren.tok == Tok::LParen
+    {
+        // Only a path in quotes fits here.
+        return None;
+    }
     if until_value_end(value).len() < value.len() {
         // In the range after `in`.
         return None;
@@ -775,6 +969,8 @@ fn value_place(value: &[Token], field: Vec<Segment>, names: Vec<Definition>) -> 
     before.reverse();
     after_operator.then_some(Place::Value {
         field,
+        in_field,
+        is_list: value.first().is_some_and(|t| t.tok == Tok::LBracket),
         before,
         names,
     })
@@ -865,6 +1061,37 @@ pub(crate) fn definitions(source: &Source, is_template: bool) -> Vec<Definition>
     }
     found.retain(|found| found.local || (found.is_function && is_template));
     found
+}
+
+impl From<&builtins::Builtin> for Definition {
+    fn from(function: &builtins::Builtin) -> Self {
+        let params = function.params.iter();
+        let params: Vec<String> = params.map(|(name, ty)| format!("{ty} {name}")).collect();
+        let (name, result) = (function.name, function.result);
+        built_in(
+            name,
+            format!("{result} {name}({})", params.join(", ")),
+            function.description,
+        )
+    }
+}
+
+/// Describes `import`, which is not an ordinary function.
+fn import() -> Definition {
+    let description = "Adds the contents of another config here. The path starts with `./` or \
+                       `../`, and is relative to this file.";
+    built_in(IMPORT, format!("{IMPORT}(\"./other.slcf\")"), description)
+}
+
+fn built_in(name: &str, code: String, description: &str) -> Definition {
+    Definition {
+        name: name.to_string(),
+        is_function: true,
+        local: false,
+        code,
+        pos: Pos::START,
+        comment: Some(description.to_string()),
+    }
 }
 
 /// Suggestions, without repeats: the first with a name hides the others.

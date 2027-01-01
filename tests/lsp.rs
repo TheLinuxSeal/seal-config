@@ -20,7 +20,9 @@ impl Editor {
         let _ = fs::remove_dir_all(&folder);
         fs::create_dir_all(&folder).unwrap();
         for (file, text) in files {
-            fs::write(folder.join(file), text).unwrap();
+            let file = folder.join(file);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, text).unwrap();
         }
         let mut server = Command::new(env!("CARGO_BIN_EXE_sealconf"))
             .arg("lsp")
@@ -397,5 +399,209 @@ note: part.slcf:1:5: `a` is set to 200 here
 note: 2:1: imported here"
         ]
     );
+    editor.stop();
+}
+
+fn at(editor: &Editor, file: &str, line: u32, character: u32) -> Value {
+    let position = json!({ "line": line, "character": character });
+    json!({ "textDocument": { "uri": editor.uri(file) }, "position": position })
+}
+
+#[test]
+fn checks_an_imported_file_in_its_place() {
+    let files = [
+        (
+            "game.slcft",
+            "u8 top = 0; obj users.[*] { u8 level; string name = $key; }",
+        ),
+        ("game.slcf", "users.[a, b] = import(\"./users/one.slcf\");"),
+        ("users/one.slcf", "level = 1;"),
+        // Not searched.
+        ("node_modules/x.slcft", "u8 x;"),
+        ("node_modules/x.slcf", "import(\"../users/one.slcf\");"),
+    ];
+    let mut editor = Editor::start("imported", &files, json!({}));
+    let one = "users/one.slcf";
+    editor.open(one, "level = 1;");
+    assert_eq!(editor.mistakes(one), [""; 0]);
+    editor.change(one, "local u8 x = 999;\nlevel = 300; typo = 1;");
+    assert_eq!(
+        editor.mistakes(one),
+        [
+            "0:13-16 `x`: 999 does not fit in `u8` (0 to 255)\nnote: game.slcf:1:16: imported here",
+            "1:8-11 `users.a.level`: 300 does not fit in `u8` (0 to 255)\nnote: game.slcf:1:16: imported here",
+            "1:8-11 `users.b.level`: 300 does not fit in `u8` (0 to 255)\nnote: game.slcf:1:16: imported here",
+            "1:13-17 unknown field `users.a.typo`\nnote: game.slcf:1:16: imported here",
+            "1:13-17 unknown field `users.b.typo`\nnote: game.slcf:1:16: imported here",
+        ]
+    );
+
+    // Names are found from the place of the import, even while this file is broken.
+    editor.change(one, "le");
+    assert!(editor.mistakes(one)[0].starts_with("0:"));
+    let params = at(&editor, one, 0, 2);
+    let found = editor.request("textDocument/completion", params)["result"].clone();
+    let labels: Vec<&str> = found
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["label"].as_str().unwrap())
+        .collect();
+    assert_eq!(labels, ["level", "name", "local", "import"]);
+
+    // An open file counts as it is in the editor. Both are checked after each change.
+    editor.open("game.slcf", "users.a = import(\"./users/one.slcf\");");
+    let both = |editor: &mut Editor| {
+        let (first, second) = (editor.receive(), editor.receive());
+        let show = |message: &Value| {
+            let found = message["params"]["diagnostics"].as_array().unwrap().iter();
+            found
+                .map(|d| d["message"].as_str().unwrap().to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(first["params"]["uri"], editor.uri("game.slcf"));
+        assert_eq!(second["params"]["uri"], editor.uri(one));
+        (show(&first), show(&second))
+    };
+    both(&mut editor);
+    editor.change(one, "typo = 1;");
+    let (main, own) = both(&mut editor);
+    assert_eq!(
+        own,
+        ["unknown field `users.a.typo`\nnote: game.slcf:1:11: imported here"]
+    );
+    assert!(
+        main[1].starts_with("one.slcf:1:1: unknown field `users.a.typo`"),
+        "{main:?}"
+    );
+    assert_eq!(
+        main[0],
+        "new key \"a\" in `users` is missing required field `level`"
+    );
+
+    // Setting a field twice shows in both files.
+    editor.change(one, "level = 1;");
+    both(&mut editor);
+    editor.change(
+        "game.slcf",
+        "users.a = { import(\"./users/one.slcf\"); level = 2; }",
+    );
+    let (main, own) = both(&mut editor);
+    assert_eq!(
+        main,
+        ["`users.a.level` is already set in another file\nnote: one.slcf:1:1: set here"]
+    );
+    assert_eq!(
+        own,
+        ["game.slcf:1:41: `users.a.level` is already set in another file\nnote: 1:1: set here"]
+    );
+
+    // The place is remembered while the other file has a mistake.
+    editor.change(
+        "game.slcf",
+        "users.a = import(\"./users/one.slcf\"); users.",
+    );
+    let (_, own) = both(&mut editor);
+    assert_eq!(
+        own,
+        [
+            "only the syntax was checked, because `game.slcf`, which imports this file, has a mistake"
+        ]
+    );
+    let params = at(&editor, one, 0, 1);
+    let found = editor.request("textDocument/hover", params)["result"].clone();
+    assert!(
+        found["contents"]["value"]
+            .as_str()
+            .unwrap()
+            .starts_with("u8 users.a.level"),
+        "{found}"
+    );
+
+    // Without an import, the file is on its own again.
+    editor.change("game.slcf", "top = 1;");
+    let (_, own) = both(&mut editor);
+    assert_eq!(
+        own,
+        ["only the syntax was checked, because `one.slcft` was not found next to this file"]
+    );
+    editor.stop();
+}
+
+#[test]
+fn checks_an_imported_file_in_every_config() {
+    let files = [
+        ("a.slcft", "u8 x;"),
+        ("a.slcf", "import(\"./middle.slcf\");"),
+        ("b.slcft", "string x;"),
+        ("b.slcf", "import(\"./part.slcf\");"),
+        ("middle.slcf", "import(\"./part.slcf\");"),
+    ];
+    let mut editor = Editor::start("every", &files, json!({}));
+    fs::write(editor.folder.join("part.slcf"), "").unwrap();
+    editor.open("part.slcf", "x = true; y = 1;");
+    let notes = "note: middle.slcf:1:1: imported here\nnote: a.slcf:1:1: imported here";
+    let other = "note: b.slcf:1:1: imported here";
+    assert_eq!(
+        editor.mistakes("part.slcf"),
+        [
+            format!("0:4-8 `x`: expected `u8`, found a bool (when imported by a.slcf)\n{notes}"),
+            format!("0:10-11 unknown field `y` (when imported by a.slcf)\n{notes}"),
+            format!(
+                "0:4-8 `x`: expected `string`, found a bool (when imported by b.slcf)\n{other}"
+            ),
+            format!("0:10-11 unknown field `y` (when imported by b.slcf)\n{other}"),
+        ]
+    );
+    // A template of its own comes first.
+    fs::write(editor.folder.join("part.slcft"), "bool x; u8 y;").unwrap();
+    editor.notify("workspace/didChangeWatchedFiles", json!({ "changes": [] }));
+    assert_eq!(editor.mistakes("part.slcf"), [""; 0]);
+    editor.stop();
+}
+
+#[test]
+fn paths_in_imports() {
+    let files = [
+        ("main.slcft", "u8 x = 0;"),
+        ("parts/a b.slcf", ""),
+        ("parts/other.txt", ""),
+        ("parts/more/c.slcf", ""),
+    ];
+    let mut editor = Editor::start("paths", &files, json!({}));
+    let mut complete = |text: &str| {
+        editor.open("main.slcf", text);
+        editor.mistakes("main.slcf");
+        let params = at(&editor, "main.slcf", 0, text.encode_utf16().count() as u32);
+        let found = editor.request("textDocument/completion", params)["result"].clone();
+        let show = |item: &Value| {
+            let start = &item["textEdit"]["range"]["start"]["character"];
+            format!("{start} {}", item["textEdit"]["newText"].as_str().unwrap())
+        };
+        found
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(show)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(complete("import(\""), ["8 ../", "8 ./"]);
+    assert_eq!(complete("import(\"./"), ["10 parts/"]);
+    assert_eq!(complete("import(\"./pa"), ["10 parts/"]);
+    assert_eq!(complete("import(\"./parts/"), ["16 a b.slcf", "16 more/"]);
+    assert_eq!(complete("import(\"/"), [""; 0]);
+    assert_eq!(complete("import(\"./none/"), [""; 0]);
+
+    editor.open(
+        "main.slcf",
+        "import(\"./parts/a b.slcf\"); import(\"./gone\");",
+    );
+    editor.mistakes("main.slcf");
+    let params = at(&editor, "main.slcf", 0, 12);
+    let found = editor.request("textDocument/definition", params)["result"].clone();
+    assert_eq!(found[0]["uri"], editor.uri("parts/a b.slcf"));
+    let params = at(&editor, "main.slcf", 0, 40);
+    let found = editor.request("textDocument/definition", params)["result"].clone();
+    assert_eq!(found, json!([]));
     editor.stop();
 }

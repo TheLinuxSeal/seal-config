@@ -586,8 +586,8 @@ key        = IDENT | STRING ;
 
 ## 12. Proposed: built-in functions and imports
 
-The compiler supports this. Editors and the NixOS module do not yet; once they do, this
-moves into the sections above.
+The compiler and the editors support this. The NixOS module does not yet; once it does,
+this moves into the sections above.
 
 ### 12.1 Built-in functions
 
@@ -709,13 +709,16 @@ server picks the first of these that applies:
 
 1. If there is a template with the same name next to it, the file is a config of its
    own.
-2. If configs in the opened folder import it, it is checked as part of each of them, in
-   every place. A mistake that does not occur in every place says where it does.
+2. If configs in the opened folder import it, directly or through others, it is checked
+   as part of each of them, in every place. A mistake that does not occur in all of these
+   configs names those in which it does. A file outside of the opened folder is looked up
+   in the folders around it instead.
 3. Otherwise, the `template` setting applies, or only the syntax is checked, as now.
 
 Suggestions and descriptions use the first place that imports the file. Go to
 Definition on the path of an import opens the file, and a change to an imported file
-checks the configs that import it again.
+checks the configs that import it again. In the other direction, a mistake in an imported
+file is also shown at the import.
 
 ### 12.4 Grammar
 

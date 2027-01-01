@@ -77,13 +77,24 @@ impl ConfigFiles {
     }
 }
 
+/// The path of a file without symbolic links, `.` or `..`.
+pub fn real_path(path: &Path) -> std::io::Result<PathBuf> {
+    let path = path.canonicalize()?;
+    // Windows adds a prefix that means nothing to most people and programs.
+    let simple = path.to_str().and_then(|path| path.strip_prefix(r"\\?\"));
+    Ok(match simple {
+        Some(simple) if cfg!(windows) && !simple.starts_with("UNC") => simple.into(),
+        _ => path,
+    })
+}
+
 /// Reads an imported file from the disk.
 pub fn read_import(path: &Path) -> Imported {
     let explain = |error: std::io::Error| match error.kind() {
         std::io::ErrorKind::NotFound => "there is no such file".to_string(),
         _ => error.to_string(),
     };
-    let path = path.canonicalize().map_err(explain)?;
+    let path = real_path(path).map_err(explain)?;
     // Reading a device or a pipe might never end.
     if !path.metadata().map_err(explain)?.is_file() {
         return Err("it is not a file".to_string());

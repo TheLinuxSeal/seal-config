@@ -29,7 +29,7 @@ async function start(context) {
             },
             synchronize: {
                 configurationSection: "sealconf",
-                fileEvents: workspace.createFileSystemWatcher("**/*.slcft"),
+                fileEvents: workspace.createFileSystemWatcher("**/*.{slcft,slcf}"),
             },
         },
     );
