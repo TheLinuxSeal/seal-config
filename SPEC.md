@@ -583,3 +583,154 @@ key        = IDENT | STRING ;
 - **Adding to a list.** A list can only be set as a whole. Adding items in several
   places, as in `addresses += { ... };`, would make the result depend on statement
   order, which has no meaning elsewhere in the language.
+
+## 12. Proposed: built-in functions and imports
+
+Not implemented yet. Once it is, this moves into the sections above.
+
+### 12.1 Built-in functions
+
+Built-in functions are part of the language, so no file has to define them. Most give
+a value, like the functions that files define. They have fixed parameter and return
+types, follow the rules of section 5.8, and can be used in templates and configs. None
+of these exist yet. `import` is different: it gives a block.
+
+- **A file's own functions come first.** A call looks for a function of the same file,
+  then, in a config, for a shared function of the template, and only then for a
+  built-in one. Adding a built-in function to the language therefore never changes
+  what an existing file means.
+- The exception is `import`: a file cannot define a function with that name, because
+  `x = import("./x.slcf")` could then mean two things. It is not a reserved word, so
+  fields and locals can have that name.
+- The result may depend only on the arguments and, for `import`, on the imported
+  files. There are no functions for the time, random numbers, environment variables or
+  the network, so the same files always compile to the same result.
+
+A compiler should keep the built-in functions in one table, with the name, parameters,
+return type, description and implementation of each. Checking, evaluation, and the
+editor's suggestions and descriptions should all use that table, so that adding a
+function takes one new entry and its tests.
+
+### 12.2 `import`
+
+`import("PATH")` gives the contents of another config as a block. It can be used
+wherever a config can have a block in braces, and also as a statement of its own, which
+adds the contents to the block around it:
+
+```
+// main.slcf
+import("./network.slcf");                    // adds to the top level
+
+"home-manager".users.bob = import("./home-manager/bob.slcf");
+
+"home-manager".users.[sam, kim] = {
+    import("./home-manager/shared.slcf");    // adds to both users
+    programs.zsh.enable = true;
+}
+
+addresses = [import("./home.slcf"), { address = "10.0.0.5"; }];
+```
+
+```
+// home-manager/bob.slcf
+home.stateVersion = "26.11";
+programs.git.enable = true;
+```
+
+**Where.** Imported files can import others. Templates cannot use `import`. Like a block
+in braces, an import is not an expression, so locals, parameters, functions and operators
+cannot use it. A block in braces cannot be a statement of its own.
+
+**The path** is a string literal, not an expression, so that other tools can find the
+files without evaluating anything.
+
+- It starts with `./` or `../`, and is relative to the folder of the file that contains
+  the import. Absolute paths are an error.
+- It uses `/` on every system; `\` is an error.
+- It must lead to a regular file, which is read as a config.
+
+**Merging.** The statements of the imported file act as if they were written in a block
+in place of the import. The usual rules follow from that:
+
+- Setting a field that is also set elsewhere is an error, which names both places. An
+  import never overrides anything, and the order of imports does not matter.
+- Objects merge. Lists do not: a list can be set in only one file.
+- Required fields are checked after all files are merged.
+- In a key list, the file is imported once for every key.
+
+**Names.** An import is not a copy of the text. Each file keeps its own names:
+
+- An imported file can have locals and functions, at its top level as usual. Other
+  files cannot see them, and it cannot see theirs. It can call the template's shared
+  functions.
+- A reference to a field looks in the object that contains the field being set, and
+  then in each parent up to the root of the whole config. It can therefore reach
+  fields that other files set.
+- Where a file's locals and functions would look up fields from the root, those of an
+  imported file start at the block that it is imported into, and then continue in each
+  parent.
+- `$key` works in the fields of an imported file as if they were written in place of
+  the import.
+- A file that is imported in several places is evaluated separately for each.
+
+**Repeated imports.** Importing a file again into the same object has no effect, so two
+files can both import a third. A file that imports itself, directly or through others,
+is an error that lists the files involved. Paths that lead to the same file count as
+the same, including through symbolic links. Imports can be nested at most 128 deep.
+
+**Errors** name the file that contains the mistake. If that file is imported, a note
+says where:
+
+```
+home-manager/bob.slcf:2:23: `"home-manager".users.bob.programs.git.enable`: expected `bool`, found a number
+  note: main.slcf:4:30: imported here
+```
+
+**Relative paths in values.** The compiler does not change strings, so `"./note.txt"`
+stays as it is. The NixOS module, which gives such strings a meaning, resolves them from
+the folder of the file that sets the option.
+
+**The compiled file** contains the merged result and does not mention the files.
+Its format and the readers do not change.
+
+**Programs that use the compiler as a library** decide how files are read. If a program
+does not allow it, every import is an error. This matters for programs that compile
+configs from people they do not trust.
+
+### 12.3 Editors
+
+An imported file is only part of a config, so it cannot be checked alone. A language
+server picks the first of these that applies:
+
+1. If there is a template with the same name next to it, the file is a config of its
+   own.
+2. If configs in the opened folder import it, it is checked as part of each of them, in
+   every place. A mistake that does not occur in every place says where it does.
+3. Otherwise, the `template` setting applies, or only the syntax is checked, as now.
+
+Suggestions and descriptions use the first place that imports the file. Go to
+Definition on the path of an import opens the file, and a change to an imported file
+checks the configs that import it again.
+
+### 12.4 Grammar
+
+```ebnf
+c_stmt     = c_path "=" ( expr | objects | import ) END
+           | c_path [ "=" ] c_block [ ";" ]
+           | import END ;
+objects    = "[" c_item { "," c_item } [ "," ] "]" ;
+c_item     = c_block | import ;
+import     = "import" "(" STRING ")" ;
+```
+
+`objects` is also used by templates, where an import is an error.
+
+### 12.5 Left for later
+
+- **Value functions.** Possible first ones are `length`, `join`, `upper`, `lower`,
+  `min`, `max` and a conversion from numbers to strings. Some of them accept several
+  types, which user-defined functions cannot, so that needs rules first.
+- **Imports in templates**, for sharing declarations.
+- **Blocks as values**, which locals could hold and functions could return. That needs
+  types for blocks, and rules for combining them.
+- **Optional imports**, for files that may be missing.
