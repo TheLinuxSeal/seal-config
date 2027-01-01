@@ -825,6 +825,13 @@ file is also shown at the import.
   other tools its types, required fields and ranges.
 - **Binary format.** The compiled body could become binary without affecting
   templates or configs.
+- **Header options.** A later format version could allow named options in the header, such
+  as `compression=zstd`. Readers would reject any that they do not know, so that new ones
+  do not need another version.
+- **Compression.** The compiled body could be compressed, and the header would name the
+  method. Compiled files are usually only a few kilobytes, while every reader would need a
+  decoder and a limit on the unpacked size. Until then, an application can unpack a file
+  itself and parse the text.
 - **Adding to a list.** A list can only be set as a whole. Adding items in several
   places, as in `addresses += { ... };`, would make the result depend on statement
   order, which has no meaning elsewhere in the language.
