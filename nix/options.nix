@@ -6,6 +6,7 @@ let
   #   { kind = "value"; type; list; range; reference; note; }
   #   { kind = "object"; fields; }
   #   { kind = "collection"; item; }
+  #   { kind = "list"; fields; } for a list of objects
   # A `reference` is a string that names a package or a file; see `convert`.
   value = type: {
     kind = "value";
@@ -145,6 +146,11 @@ let
     else if name == "listOf" then
       if element != null && element.kind == "value" && !element.list && element.range == null then
         element // { list = true; }
+      else if element != null && element.kind == "object" then
+        {
+          kind = "list";
+          inherit (element) fields;
+        }
       else
         null
     else if name == "attrsOf" || name == "lazyAttrsOf" then
@@ -267,6 +273,8 @@ let
           "${start}${field.type}${list}? ${path}${range};\n"
         else if field.kind == "object" then
           "${start}obj ${path} {\n${block "${indent}  " field.fields}${indent}}\n"
+        else if field.kind == "list" then
+          "${start}obj[]? ${path} {\n${block "${indent}  " field.fields}${indent}}\n"
         else
           item indent start "${path}.[*]" field.item;
       # The items of a collection. The comment belongs to the collection.
@@ -303,13 +311,16 @@ let
             (throw "`${lib.showOption path}`: there is no package `${name}`; a file's path must start with `/`, `./` or `../`")
             pkgs;
       go =
-        path: field: found:
+        define: path: field: found:
         if field.kind == "object" then
           lib.filterAttrs (n: v: field.fields.${n}.kind == "value" || v != { }) (
-            lib.mapAttrs (n: go (path ++ [ n ]) field.fields.${n}) found
+            lib.mapAttrs (n: go define (path ++ [ n ]) field.fields.${n}) found
           )
         else if field.kind == "collection" then
-          lib.mapAttrs (n: go (path ++ [ n ]) field.item) found
+          lib.mapAttrs (n: go define (path ++ [ n ]) field.item) found
+        else if field.kind == "list" then
+          # The list is one definition, which covers everything in its items.
+          define (lib.imap0 (i: go lib.id (path ++ [ (toString i) ]) (field // { kind = "object"; })) found)
         else if !field.reference then
           define found
         else if field.list then
@@ -317,7 +328,7 @@ let
         else
           define (resolve path found);
     in
-    go [ ] options;
+    go define [ ] options;
 in
 {
   inherit convert;

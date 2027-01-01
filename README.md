@@ -155,6 +155,9 @@ Import the module, and list your Seal Config files in `seal-config.src`:
 
 ```
 networking.hostName = "laptop";
+networking.interfaces.eth0.ipv4.addresses = [
+    { address = "192.168.1.10"; prefixLength = 24; },
+];
 services.openssh.enable = true;
 environment.systemPackages = ["git", "python3Packages.requests"];
 programs.zsh.enable = true;
@@ -173,10 +176,10 @@ in the usual way, and any module can add files to `seal-config.src`.
 - **Packages** are written as text, such as `"git"`. So are files: a path that starts
   with `./` or `../` is relative to the config, and the file is copied to the Nix store.
 - **Names** that contain a hyphen need quotes: `services."acme-dns".enable = true;`.
-- **Some options cannot be set** from Seal Config: lists of objects, such as
-  `networking.interfaces.<name>.ipv4.addresses`, options without a fixed type, such as
-  `boot.kernelPackages`, and options that mix types, such as text and numbers. Set those in a Nix
-  module. An option also cannot be set to `null`.
+- **Lists** that are set in several files or modules are joined, as NixOS always does.
+- **Some options cannot be set** from Seal Config: options without a fixed type, such as
+  `boot.kernelPackages` and `services.openssh.hostKeys`, and options that mix types, such
+  as text and numbers. Set those in a Nix module. An option also cannot be set to `null`.
 - **Options from other modules**, your own or another flake's, work after you also list
   the modules that declare them: `seal-config.modules = [ ./my-desktop.nix ];`.
 - **On ARM**, set `seal-config.system = "aarch64-linux";`.

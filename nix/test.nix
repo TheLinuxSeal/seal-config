@@ -40,6 +40,17 @@ let
               }
             )
           );
+          objects = option (
+            types.listOf (
+              types.submodule {
+                options.x = option types.int;
+                options.package = option types.package;
+                options.empty.y = option types.int;
+                options.inner = option (types.listOf (types.submodule { options.z = option types.int; }));
+              }
+            )
+          );
+          routes = option (types.attrsOf (types.listOf (types.submodule { options.to = option types.str; })));
           documented = mkOption {
             type = types.int;
             default = 1;
@@ -49,7 +60,7 @@ let
 
           # Left out of the template.
           mixed = option (types.either types.int types.str);
-          objects = option (types.listOf (types.submodule { options.x = option types.int; }));
+          sets = option (types.listOf (types.attrsOf types.int));
           anything = option types.anything;
           hidden = mkOption {
             type = types.int;
@@ -85,6 +96,16 @@ let
       string? maybe;
       string? mode;
       i64? nice in -20..19;
+      obj[]? objects {
+        obj empty {
+          i64? y;
+        }
+        obj[]? inner {
+          i64? z;
+        }
+        string? package;
+        i64? x;
+      }
       string[]? "one-or-more";
       string? package;
       string? "package-or-text";
@@ -92,6 +113,9 @@ let
       u16? port;
       u16[]? ports;
       f64? ratio;
+      obj[]? routes.[*] {
+        string? to;
+      }
       obj users.[*] {
         obj nested {
           i64? x;
@@ -113,6 +137,16 @@ let
         "/nix/store/x"
       ];
       package-or-text = "hello";
+      objects = [
+        {
+          x = 1;
+          package = "HELLO";
+        }
+        { }
+        { inner = [ { z = 2; } ]; }
+      ];
+      routes.a = [ { to = "b"; } ];
+      routes.none = [ ];
       users.a.shell = "HELLO";
       users.b = { };
     };
@@ -139,6 +173,20 @@ let
             "/nix/store/x"
           ];
           package-or-text = "hello";
+          objects = [
+            {
+              x = 1;
+              package = "hello";
+              empty = { };
+            }
+            { empty = { }; }
+            {
+              inner = [ { z = 2; } ];
+              empty = { };
+            }
+          ];
+          routes.a = [ { to = "b"; } ];
+          routes.none = [ ];
           empty = { };
           users.a = {
             shell = "hello";

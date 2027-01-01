@@ -68,6 +68,11 @@
           in
           assert import ./nix/test.nix { inherit (nixpkgs) lib; };
           assert networking.hostName == "laptop";
+          assert
+            map (x: "${x.address}/${toString x.prefixLength}") networking.interfaces.eth0.ipv4.addresses == [
+              "192.168.1.10/24"
+              "10.0.0.5/8"
+            ];
           assert users.users.sam.shell == system.pkgs.zsh;
           assert environment.etc.greeting.text == "Hello from laptop";
           assert nixpkgs.lib.all (name: builtins.elem system.pkgs.${name} environment.systemPackages) [
