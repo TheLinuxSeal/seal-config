@@ -45,10 +45,19 @@ rustPlatform.buildRustPackage (finalAttrs: {
         name ? "config.${extensions.${format}}",
         # Whether to add which file sets each value; see `sealconf --help`.
         origins ? false,
+        # Shown after the mistakes if a field is unknown.
+        unknownFieldHint ? "",
       }:
       runCommand name { nativeBuildInputs = [ finalAttrs.finalPackage ]; } ''
-        sealconf build ${template} ${lib.escapeShellArg (copyWithImports config)} \
-          -f ${format} ${lib.optionalString origins "--origins"} -o $out
+        if ! sealconf build ${template} ${lib.escapeShellArg (copyWithImports config)} \
+          -f ${format} ${lib.optionalString origins "--origins"} -o $out 2> errors; then
+          cat errors >&2
+          if grep -q 'unknown field' errors; then
+            echo ${lib.escapeShellArg unknownFieldHint} >&2
+          fi
+          exit 1
+        fi
+        cat errors >&2
       '';
 
     # Reads a config as a Nix value. This builds the config while Nix evaluates,
@@ -58,10 +67,16 @@ rustPlatform.buildRustPackage (finalAttrs: {
         template,
         config,
         origins ? false,
+        unknownFieldHint ? "",
       }:
       import (
         finalAttrs.passthru.compile {
-          inherit template config origins;
+          inherit
+            template
+            config
+            origins
+            unknownFieldHint
+            ;
           format = "nix";
         }
       );

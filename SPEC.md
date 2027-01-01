@@ -326,17 +326,27 @@ obj[] addresses {
 ### 5.10 Built-in functions
 
 Built-in functions are part of the language, so no file has to define them. Most give
-a value, like the functions that files define. They have fixed parameter and return
-types, follow the rules of section 5.8, and can be used in templates and configs:
+a value, follow the rules of section 5.8 like the functions that files define, and can be
+used in templates and configs:
 
 | Function | Result |
 |---|---|
 | `string upper(string text)` | the text in upper case |
 | `string lower(string text)` | the text in lower case |
 | `string join(string[] items, string separator)` | the items, with the separator between them |
+| `string text(value)` | an integer or a bool as a string: `"port " + text(80)` |
+| `u64 length(value)` | the number of characters of a string, or of items of a list |
+| `min(a, b)`, `max(a, b)` | the smaller or the larger of two numbers |
 
 `upper` and `lower` use the full case mappings of Unicode, which do not depend on a
 language. The result can have a different length: `upper("ß")` is `"SS"`.
+
+Characters are Unicode code points, so some that look like one count as several.
+
+Where the table gives no type for a parameter, it accepts all of the types that the
+description names, and does not convert the value. As with operators, `min` and `max`
+give an `f64` if either number is a float, and otherwise an integer. `text` does not
+accept floats, because an `f32` of `0.1` would become `0.10000000149011612`.
 
 `import` (section 6.3) is different: it gives a block, and only configs can use it.
 
@@ -730,14 +740,6 @@ file is also shown at the import.
 - **Adding to a list.** A list can only be set as a whole. Adding items in several
   places, as in `addresses += { ... };`, would make the result depend on statement
   order, which has no meaning elsewhere in the language.
-- **Built-in functions for several types.** Each parameter would accept a fixed set of
-  types, and the types of the arguments would decide the type of the result, so that a
-  template can still be checked alone. Proposed:
-  - `length(x)`: the number of characters of a string, or of items of a list, as `u64`.
-  - `min(a, b)` and `max(a, b)`: two numbers. As with operators, the result is an `f64`
-    if either of them is a float.
-  - `text(x)`: an integer or a bool as a string, so that `"port " + text(80)` works.
-    Floats are left out, because an `f32` of `0.1` would become `0.10000000149011612`.
 - **Imports in templates**, for sharing declarations.
 - **Blocks as values**, which locals could hold and functions could return. That needs
   types for blocks, and rules for combining them.

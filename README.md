@@ -204,6 +204,19 @@ in the usual way, and any module can add files to `seal-config.src`.
 - **Some options cannot be set** from Seal Config: options without a fixed type, such as
   `boot.kernelPackages` and `services.openssh.hostKeys`, and options that mix types, such
   as text and numbers. Set those in a Nix module. An option also cannot be set to `null`.
+- **Some options accept fields that NixOS does not declare**, such as most `settings` and
+  the profiles of NetworkManager. Seal Config reports those as unknown fields, so set them
+  in a Nix module too. Both can configure the same profile:
+
+  ```nix
+  {
+    networking.networkmanager.ensureProfiles.profiles.home = {
+      connection.interface-name = "eth0";
+      ipv4.method = "auto";
+    };
+  }
+  ```
+
 - **Options from other modules**, your own or another flake's, work after you also list
   the modules that declare them: `seal-config.modules = [ ./my-desktop.nix ];`.
 - **Home Manager** is such a module, see [below](#home-manager).

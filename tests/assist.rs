@@ -53,7 +53,7 @@ fn hover(marked: &str, is_template: bool) -> Option<String> {
 
 const ROOT: &str = "memory profiles video volume local import";
 const PROFILE: &str = "name distance level on";
-const BUILT_IN: &str = "upper lower join";
+const BUILT_IN: &str = "upper lower join text length min max";
 /// At the start of a statement.
 const IN_PROFILE: &str = "name distance level on import";
 

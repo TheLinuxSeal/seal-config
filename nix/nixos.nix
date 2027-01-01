@@ -51,6 +51,9 @@ let
             inherit template;
             config = file;
             origins = true;
+            unknownFieldHint = ''
+              An unknown field can also be one that NixOS accepts without declaring it, as
+              in `settings`. Set those in a Nix module; see "Configure NixOS" in the README.'';
           };
         in
         tools.convert {

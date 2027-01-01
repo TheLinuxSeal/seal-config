@@ -92,7 +92,7 @@ impl Val {
     }
 
     /// The type of a single value, or `None` for a list.
-    fn kind(&self) -> Option<Kind> {
+    pub fn kind(&self) -> Option<Kind> {
         match self {
             Val::Int(_) => Some(Kind::Int),
             Val::Float(_) => Some(Kind::Float),
@@ -259,7 +259,7 @@ impl Val {
         Ok(Val::Float(result))
     }
 
-    fn as_f64(&self) -> Option<f64> {
+    pub fn as_f64(&self) -> Option<f64> {
         match self {
             Val::Int(value) => Some(*value as f64),
             Val::Float(value) => Some(*value),

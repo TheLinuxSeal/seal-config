@@ -3,3 +3,5 @@ string id = lower(name) + "-" + upper("x");
 string[] groups = ["a", "b"];
 string all = join(groups, ", ");
 obj users.[*] { string label = upper($key); }
+u8 workers = max(1, length(groups) / 2);
+string address = name + ":" + text(8000 + workers);

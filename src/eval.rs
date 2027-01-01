@@ -5,7 +5,7 @@
 //! then fully checked, but only errors that no config can avoid are reported.
 
 use crate::ast::*;
-use crate::builtins::{self, Builtin};
+use crate::builtins::{self, Builtin, Type};
 use crate::config::Scopes;
 use crate::error::{Mistake, Origin};
 use crate::rules::Definitions;
@@ -651,10 +651,12 @@ impl<'a, 't> Evaluator<'a, 't> {
 
     fn call(&mut self, name: &'a Key, args: &'a [Expr], scope: Scope<'a, '_>) -> Eval<Val> {
         let callee = self.find_function(name, scope.origin)?;
-        let params: Vec<(&str, ValueType)> = match callee {
+        let params: Vec<(&str, Type)> = match callee {
             Callee::Defined(_, function) => {
                 let params = function.params.iter();
-                params.map(|p| (p.name.name.as_str(), p.ty)).collect()
+                params
+                    .map(|p| (p.name.name.as_str(), Type::Is(p.ty)))
+                    .collect()
             }
             Callee::BuiltIn(function) => function.params.to_vec(),
         };
@@ -680,7 +682,15 @@ impl<'a, 't> Evaluator<'a, 't> {
         let mut values = Vec::new();
         for ((param, ty), arg) in params.into_iter().zip(args) {
             let target = Target::Argument(&name.name, param);
-            values.push((param, self.typed(arg, ty, target, scope)?));
+            let value = match ty {
+                Type::Is(ty) => self.typed(arg, ty, target, scope)?,
+                _ => self.eval(arg, scope)?,
+            };
+            ty.check(&value).or_else(|message| {
+                let message = format!("{}: {message}", self.name(target));
+                stop(scope.origin, arg.pos, message)
+            })?;
+            values.push((param, value));
         }
         // The function itself is fine, so blame the call that gave it these values.
         let blame = |message| {
@@ -698,7 +708,7 @@ impl<'a, 't> Evaluator<'a, 't> {
             Callee::BuiltIn(function) => {
                 let values: Vec<Val> = values.into_iter().map(|(_, value)| value).collect();
                 if values.iter().any(|value| !value.is_known()) {
-                    return Ok(Val::unknown(function.result));
+                    return Ok(function.unknown_result(&values));
                 }
                 (function.run)(&values).map_err(blame)
             }
