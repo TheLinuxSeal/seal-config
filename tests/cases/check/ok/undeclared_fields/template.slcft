@@ -1,0 +1,15 @@
+any? default_value;
+any? nothing;
+any settings.[**];
+obj profiles.[*] {
+    obj connection { string? id; any [*]; }
+    any [**];
+    u8 level = 1;
+}
+string labels.[**];
+string labels.[**];
+u8[] sizes.[**];
+any values.[a, *];
+obj[] items { string name; any [*]; }
+u8 any = 3;
+u8 twice = any * 2;

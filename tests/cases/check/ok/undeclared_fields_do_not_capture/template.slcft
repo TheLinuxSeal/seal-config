@@ -1,0 +1,3 @@
+u8 a = 1;
+obj x { u8 b = a; any [**]; }
+any [*];

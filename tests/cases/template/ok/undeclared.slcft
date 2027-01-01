@@ -1,0 +1,9 @@
+any? a;
+any "b";
+any [*];
+string[] c.d.[**];
+obj e { f64 [**]; }
+any = 1;
+any.x = 2;
+any { y = 3; }
+u8 any;

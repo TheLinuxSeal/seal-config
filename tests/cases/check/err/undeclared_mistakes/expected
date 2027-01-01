@@ -1,0 +1,15 @@
+config:1:1: missing required field `five`
+config:1:14: `one.id`: expected `string`, found a number
+config:1:17: `one.block` cannot be a block, because of `any [*]`
+config:1:42: `one.list`: lists cannot be nested
+config:1:54: `one.big`: 99999999999999999999 does not fit in `i64` or `u64`
+config:2:16: `two.a` is already set at 2:9
+config:2:30: `two.b` is used as both a value and an object; see 2:23
+config:2:50: unknown name `nope`; strings need quotes
+config:2:69: `two.x.1.y`: lists cannot be nested
+config:3:17: `three.a.b`: expected `string`, found a number
+config:3:24: `three.c`: expected `string`, found a list of objects
+config:4:1: `four` can have any value, but not a block
+config:5:5: unknown field `six.b`
+config:6:13: `two.l`: lists cannot be nested
+config:7:13: `two` has no field `l2`

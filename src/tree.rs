@@ -41,7 +41,8 @@ pub struct TreeNode<'a> {
     /// Its last step from the root.
     pub part: Part<'a>,
     pub parent: Option<usize>,
-    /// Whether this is a collection key that the template does not list.
+    /// Whether this is a collection key that the template does not list, or a field that
+    /// it does not declare.
     pub optional: bool,
     /// Where the template declares it.
     pub pos: Pos,
@@ -396,6 +397,15 @@ struct Context {
     new_key: Option<(usize, Place)>,
 }
 
+/// What the blocks in a list of type `any` accept.
+const ANYTHING: Rest = Rest {
+    ty: ValueType {
+        scalar: Scalar::Any,
+        list: false,
+    },
+    deep: true,
+};
+
 struct Builder<'a, 'e> {
     /// Whether the fields being built must have values, unlike when checking a
     /// template alone.
@@ -447,7 +457,7 @@ impl<'a> Builder<'a, '_> {
             context.place = config.place;
         }
         if value.is_some() {
-            return self.value(&rules, config, context);
+            return self.value(id, &rules, config, context);
         }
         let empty = Children::new();
         let children = match config.map(|config| (&config.kind, config.place)) {
@@ -466,9 +476,10 @@ impl<'a> Builder<'a, '_> {
             _ => None,
         });
         let collection = key_set.is_some();
+        let rest = self.rest(&rules, key_set)?;
         let children = match key_set {
             Some(key_set) => self.collection(id, &rules, key_set, children, context)?,
-            None => self.object(id, rules, children, context)?,
+            None => self.object(id, rules, rest, children, context)?,
         };
         Ok(NodeKind::Object {
             children,
@@ -476,11 +487,43 @@ impl<'a> Builder<'a, '_> {
         })
     }
 
+    /// What the object here accepts besides its declared fields.
+    fn rest(&self, rules: &[Active], key_set: Option<&KeyList>) -> Result<Option<Rest>> {
+        let mut found: Option<(Rest, Pos)> = None;
+        for active in rules {
+            let RuleKind::Rest(new) = active.rule.kind else {
+                continue;
+            };
+            if active.rule.path.len() != self.path.len() {
+                continue;
+            }
+            let pos = active.rule.pos;
+            if let Some(key_set) = key_set {
+                let path = self.show();
+                let message = format!("`{path}` already has a key set at {}", key_set.pos);
+                return Err(Error::new(pos, message));
+            }
+            match found {
+                Some((old, at)) if old != new => {
+                    let message = match self.path.is_empty() {
+                        true => format!("the top level already has `{old}` at {at}"),
+                        false => format!("`{}` already has `{old}` at {at}", self.show()),
+                    };
+                    return Err(Error::new(pos, message));
+                }
+                Some(_) => {}
+                None => found = Some((new, pos)),
+            }
+        }
+        Ok(found.map(|(rest, _)| rest))
+    }
+
     /// Builds an object with ordinary fields.
     fn object(
         &mut self,
         id: usize,
         rules: Vec<Active<'a, '_>>,
+        rest: Option<Rest>,
         config: &Children<'a>,
         context: Context,
     ) -> Result<Vec<usize>> {
@@ -507,6 +550,9 @@ impl<'a> Builder<'a, '_> {
 
         for (name, child) in config {
             if !index.contains_key(name) {
+                if rest.is_some() {
+                    continue;
+                }
                 let path = self.show_child(name);
                 self.mistake(child.place, format!("unknown field `{path}`"));
             } else if let Some(place) = child.list {
@@ -523,7 +569,81 @@ impl<'a> Builder<'a, '_> {
             self.child(child, rules, config.get(name), context)?;
             nodes.push(child);
         }
+        if let Some(rest) = rest {
+            let others = config.iter().filter(|(name, _)| !index.contains_key(*name));
+            nodes.extend(self.undeclared(id, rest, others)?);
+        }
         Ok(nodes)
+    }
+
+    /// Builds fields that only the config mentions.
+    fn undeclared<'c>(
+        &mut self,
+        parent: usize,
+        rest: Rest,
+        fields: impl Iterator<Item = (&'c &'a str, &'c ConfigNode<'a>)>,
+    ) -> Result<Vec<usize>>
+    where
+        'a: 'c,
+    {
+        let mut nodes = Vec::new();
+        for (name, config) in fields {
+            let part = Part::Key(name);
+            let id = self.tree.add(part, Some(parent), true);
+            self.path.push(part);
+            self.tree.nodes[id].kind = match &config.kind {
+                ConfigKind::Value(expr) => {
+                    let value = Some((config.place.origin, *expr));
+                    self.set(id, rest.ty, false, None, value)?
+                }
+                ConfigKind::Object(children) if rest.deep => NodeKind::Object {
+                    children: self.undeclared(id, rest, children.iter())?,
+                    collection: false,
+                },
+                ConfigKind::Object(_) => {
+                    let message =
+                        format!("`{}` cannot be a block, because of `{rest}`", self.show());
+                    self.mistake(config.place, message);
+                    NodeKind::Broken
+                }
+            };
+            self.path.pop();
+            nodes.push(id);
+        }
+        Ok(nodes)
+    }
+
+    /// A field with its value. An `any` field with a list of blocks becomes a list.
+    fn set(
+        &mut self,
+        id: usize,
+        ty: ValueType,
+        optional: bool,
+        range: Option<(Val, Val)>,
+        value: Option<(Origin, &'a Expr)>,
+    ) -> Result<NodeKind<'a>> {
+        if let Some((origin, expr)) = value
+            && ty.is_any()
+            && let ExprKind::Objects(_) = expr.kind
+        {
+            let items = self.items(id, expr, origin, None)?;
+            return Ok(match items {
+                None => NodeKind::Broken,
+                items => NodeKind::List {
+                    optional,
+                    items,
+                    origin,
+                    default: None,
+                    any: None,
+                },
+            });
+        }
+        Ok(NodeKind::Value {
+            ty,
+            optional,
+            range,
+            value,
+        })
     }
 
     /// Builds an object whose keys come from a key set.
@@ -703,7 +823,9 @@ impl<'a> Builder<'a, '_> {
                     continue;
                 }
                 (None, RuleKind::Value { .. }) => "a value",
-                (None, RuleKind::Object { .. } | RuleKind::KeySet(_)) => "an object",
+                (None, RuleKind::Object { .. } | RuleKind::KeySet(_) | RuleKind::Rest(_)) => {
+                    "an object"
+                }
             };
             let path = self.show();
             let message = format!("`{path}` is used as both a list of objects and {other}");
@@ -741,7 +863,7 @@ impl<'a> Builder<'a, '_> {
         };
 
         let outer = std::mem::replace(&mut self.applying, true);
-        let items = self.items(id, value, origin, &item_rules);
+        let items = self.items(id, value, origin, Some(&item_rules));
         self.applying = outer;
         Ok(match items? {
             None => NodeKind::Broken,
@@ -756,12 +878,13 @@ impl<'a> Builder<'a, '_> {
     }
 
     /// Builds the items of a list's value. `None` if it is not a list of objects.
+    /// Without `rules`, the items accept any field.
     fn items(
         &mut self,
         list: usize,
         value: &'a Expr,
         origin: Origin,
-        rules: &[Active<'a, '_>],
+        rules: Option<&[Active<'a, '_>]>,
     ) -> Result<Option<Vec<usize>>> {
         let items = match &value.kind {
             ExprKind::Objects(items) => items.as_slice(),
@@ -784,6 +907,19 @@ impl<'a> Builder<'a, '_> {
                     self.merging.mistakes.push(mistake);
                     return Ok(None);
                 }
+            };
+            let Some(rules) = rules else {
+                let part = Part::Item(Some(index));
+                let id = self.tree.add(part, Some(list), false);
+                self.path.push(part);
+                let children = self.undeclared(id, ANYTHING, children.iter())?;
+                self.path.pop();
+                self.tree.nodes[id].kind = NodeKind::Object {
+                    children,
+                    collection: false,
+                };
+                nodes.push(id);
+                continue;
             };
             let place = origin.at(item.pos);
             let config = ConfigNode {
@@ -818,6 +954,7 @@ impl<'a> Builder<'a, '_> {
 
     fn value(
         &mut self,
+        id: usize,
         rules: &[Active<'a, '_>],
         config: Option<&ConfigNode<'a>>,
         context: Context,
@@ -869,14 +1006,21 @@ impl<'a> Builder<'a, '_> {
         };
         let range = range.map(|range| self.range(range, ty)).transpose()?;
         let default = self.most_specific(&defaults)?;
+        if let Some((active, _)) = defaults.first()
+            && ty.is_any()
+        {
+            let message = format!("`{}` can have any type, but no default", self.show());
+            return Err(Error::new(active.rule.pos, message));
+        }
 
         let value = match config.map(|config| (&config.kind, config.place)) {
             Some((ConfigKind::Value(expr), place)) => Some((place.origin, *expr)),
             Some((ConfigKind::Object(_), place)) => {
-                self.mistake(
-                    place,
-                    format!("`{}` is a `{ty}`, not an object", self.show()),
-                );
+                let message = match ty.is_any() {
+                    true => format!("`{}` can have any value, but not a block", self.show()),
+                    false => format!("`{}` is a `{ty}`, not an object", self.show()),
+                };
+                self.mistake(place, message);
                 return Ok(NodeKind::Broken);
             }
             None if self.applying && default.is_none() && !optional => {
@@ -885,16 +1029,11 @@ impl<'a> Builder<'a, '_> {
             }
             None => default.map(|expr| (Origin::Template, expr)),
         };
-        Ok(NodeKind::Value {
-            ty,
-            optional,
-            range,
-            value,
-        })
+        self.set(id, ty, optional, range, value)
     }
 
     fn range(&self, range: &Range, ty: ValueType) -> Result<(Val, Val)> {
-        if ty.list || matches!(ty.scalar, Scalar::Bool | Scalar::String) {
+        if ty.list || matches!(ty.scalar, Scalar::Bool | Scalar::String | Scalar::Any) {
             let message = format!("`{}` is a `{ty}`, which cannot have a range", self.show());
             return Err(Error::new(range.pos, message));
         }

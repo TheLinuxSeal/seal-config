@@ -137,6 +137,9 @@ impl Val {
 
     /// Converts to a type, or explains why that is impossible.
     pub fn convert(self, ty: ValueType) -> Conversion {
+        if ty.is_any() {
+            return self.any();
+        }
         let mismatch = |found: &str| Err(format!("expected `{ty}`, found {found}"));
         if ty.list {
             return match self {
@@ -172,6 +175,23 @@ impl Val {
                 convert_number(Number::Float { value, single }, ty.scalar)
             }
             Val::Unknown { .. } => Ok(Val::unknown(ty)),
+            other => Ok(other),
+        }
+    }
+
+    /// Checks that a field of type `any` can have this value.
+    fn any(self) -> Conversion {
+        match self {
+            Val::Int(value) if value < i64::MIN.into() || value > u64::MAX.into() => {
+                Err(format!("{value} does not fit in `i64` or `u64`"))
+            }
+            Val::List(items) => {
+                let items = items.into_iter().map(|item| match item.kind() {
+                    Some(_) => item.any(),
+                    None => Err("lists cannot be nested".to_string()),
+                });
+                items.collect::<Result<_, _>>().map(Val::List)
+            }
             other => Ok(other),
         }
     }
@@ -283,7 +303,7 @@ fn int_limits(ty: Scalar) -> Option<(i128, i128)> {
         Scalar::I16 => (i16::MIN.into(), i16::MAX.into()),
         Scalar::I32 => (i32::MIN.into(), i32::MAX.into()),
         Scalar::I64 => (i64::MIN.into(), i64::MAX.into()),
-        Scalar::F32 | Scalar::F64 | Scalar::Bool | Scalar::String => return None,
+        Scalar::F32 | Scalar::F64 | Scalar::Bool | Scalar::String | Scalar::Any => return None,
     })
 }
 

@@ -747,7 +747,8 @@ file is also shown at the import.
 
 ## 13. Proposed: undeclared fields
 
-Nothing in this section works yet.
+The compiler and the exports support this. The new function of the readers, the editors
+and the NixOS module do not yet; once they do, this moves into the sections above.
 
 Some applications accept settings that they do not know, for example to pass them on to
 another program. In NixOS, most `settings` options are like this. Two additions let a
@@ -813,9 +814,9 @@ settings.rules = [{ allow = true; }, { path = "/"; }];
   `u64` maximum, an `f64`, a bool, a string or a list. Lists still cannot be nested.
 - Other rules stay the same. Blocks merge, setting a field twice is an error, and key
   lists, imports and references such as `settings.server.port` work.
-- The first name of a reference never finds an undeclared field, just as it skips
-  collections. Otherwise, adding a field could change what a default in the template
-  means.
+- In a config, the first name of a reference can be an undeclared field, as in
+  `server = { host = "a"; url = "http://" + host; }`. In a template it never is.
+  Otherwise, setting a field could change what a default means.
 
 The cost is that a typo in an undeclared field cannot be found. If a declared field is
 optional, a typo in its name also becomes an undeclared field. Templates should therefore
@@ -827,9 +828,13 @@ The format does not change, and stays at version 1. Undeclared fields follow the
 ones, sorted by UTF-8 bytes like added keys. The text already shows whether a value is an
 integer, a float, a bool, a string, a list or an object.
 
-Readers can load such files and read fields whose type the application knows. To look
-through unknown fields, each gets one new function that returns which of these six a value
-is. An empty list does not show what its items would be.
+Readers can already load such files and read fields whose type the application knows. To
+look through unknown fields, each needs two additions:
+
+- a function that returns which of these six a value is. An empty list does not show what
+  its items would be;
+- a number in a path can also select an item of a list of plain values, as in
+  `get_string("names.0")`. Otherwise, a list of mixed types could not be read.
 
 ### 13.4 NixOS
 

@@ -1,0 +1,23 @@
+default_value = [1, 2];
+settings = {
+    z = 18446744073709551615;
+    b { deep { deeper = -9223372036854775808; } empty {} }
+    "a b".[x, y] = { on = true; }
+    rules = [{ allow = true; n { m = [{}, { k = 1; }]; } }, { path = "/"; }, {}];
+    port = 8000 + 80;
+    url = "http://" + host + ":" + text(port);
+    host = "h";
+    none = [];
+    f = 2.0;
+}
+settings.b.deep.more = settings.port;
+profiles.home = {
+    ipv4 = { method = "manual"; key = $key; }
+    connection = { id = "home"; "interface-name" = "eth0"; priority = 5 * 2; }
+    level = 2;
+}
+labels = { a = "1"; b.c.d = "2"; }
+sizes.x.y = [1, 2];
+values.a = 1;
+values.b = [2];
+items = [{ name = "n"; extra = 1.5; }];

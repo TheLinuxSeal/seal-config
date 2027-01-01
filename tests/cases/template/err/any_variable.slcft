@@ -1,0 +1,1 @@
+u8 f() { any x = 1; return 1; }

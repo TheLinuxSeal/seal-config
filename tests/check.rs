@@ -412,6 +412,33 @@ fn unrepresentable_values_are_errors() {
 
 // Hostile input
 
+/// Not a case in a file, because the readers cannot read such lists yet.
+#[test]
+fn lists_of_mixed_types() {
+    let config = "a = [1, \"x\", true, 0.5, -1]; b.c = a;";
+    let expected = "a=[1,\"x\",true,0.5,-1];b{c=[1,\"x\",true,0.5,-1]}";
+    assert_eq!(body("any a; any b.[**];", config), Ok(expected.into()));
+    assert_eq!(body("any a; any b.[**];", expected), Ok(expected.into()));
+}
+
+/// Undeclared fields count towards the limits like any others.
+#[test]
+fn undeclared_fields_are_limited() {
+    let error = |config: &str| show(compile("any [**];", config).unwrap_err());
+    let list: Vec<String> = (0..1001).map(|i| format!("k{i}")).collect();
+    let list = list.join(",");
+    let many = format!("a.[{list}].[{list}] = 1;");
+    assert!(error(&many).contains("more than 1000000 fields"));
+    let deep = |levels: usize| format!("a{} = 1;", ".a".repeat(levels - 1));
+    assert!(compile("any [**];", &deep(MAX_NESTING)).is_ok());
+    assert!(error(&deep(MAX_NESTING + 1)).contains("levels deep"));
+    // The same inside a list.
+    let items = format!("a = [{{ {} }}];", deep(MAX_NESTING - 2));
+    assert!(compile("any [**];", &items).is_ok());
+    let items = format!("a = [{{ {} }}];", deep(MAX_NESTING - 1));
+    assert!(error(&items).contains("levels deep"));
+}
+
 #[test]
 fn evaluation_is_limited() {
     let error = |template: &str| show(compile(template, "").unwrap_err());

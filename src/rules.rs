@@ -32,6 +32,8 @@ pub enum RuleKind<'a> {
     Object { declares: bool },
     /// There is a list of objects at `path`.
     Objects { optional: bool },
+    /// The object at `path` accepts other fields.
+    Rest(Rest),
     /// There is a value at `path`. `ty` is `None` for a plain assignment.
     Value {
         ty: Option<ValueType>,
@@ -45,7 +47,7 @@ impl Rule<'_> {
     /// Whether this rule declares its path, rather than referring to it.
     pub fn declares(&self) -> bool {
         match &self.kind {
-            RuleKind::KeySet(_) | RuleKind::Objects { .. } => true,
+            RuleKind::KeySet(_) | RuleKind::Objects { .. } | RuleKind::Rest(_) => true,
             RuleKind::Object { declares } => *declares,
             RuleKind::Value { ty, .. } => ty.is_some(),
         }
@@ -165,6 +167,14 @@ impl<'a> Collector<'a> {
                     path.push(Step::Item);
                     check_depth(path.len(), position)?;
                     self.object(path, pos, true, body)?;
+                }
+                TemplateStmtKind::Rest { path, rest } => {
+                    let path = match path {
+                        Some(path) => join(prefix, path)?,
+                        None => prefix.to_vec(),
+                    };
+                    let kind = RuleKind::Rest(*rest);
+                    self.rules.push(Rule { path, pos, kind });
                 }
                 TemplateStmtKind::Assign { path, value } => {
                     let path = join(prefix, path)?;

@@ -1,0 +1,6 @@
+obj one { string? id; any [*]; }
+any two.[**];
+string three.[**];
+any? four;
+any five;
+obj six { u8? a; }

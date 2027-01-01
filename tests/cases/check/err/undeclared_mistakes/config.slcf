@@ -1,0 +1,7 @@
+one = { id = 5; block { a = 1; } list = [[1]]; big = 99999999999999999999; }
+two = { a = 1; a = 2; b = 1; b.c = 2; x = [{ y = nope; }, { y = [1, [2]]; }]; }
+three = { a.b = 1; c = [{}]; }
+four = { a = 1; }
+six.b = 1;
+two.l = [1, [2]];
+two.m = two.l2 + 1;

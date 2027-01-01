@@ -1,0 +1,1 @@
+1:4: undeclared fields exist only if the config sets them; remove the `?`

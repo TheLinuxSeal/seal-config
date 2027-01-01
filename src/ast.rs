@@ -16,9 +16,12 @@ pub enum Scalar {
     F64,
     Bool,
     String,
+    /// Any of the others, or a list. Only for fields, and never together with `list`.
+    Any,
 }
 
 impl Scalar {
+    /// Leaves out `any`, which is not a reserved word.
     pub fn from_name(name: &str) -> Option<Scalar> {
         Some(match name {
             "u8" => Scalar::U8,
@@ -53,6 +56,7 @@ impl Scalar {
             Scalar::F64 => "f64",
             Scalar::Bool => "bool",
             Scalar::String => "string",
+            Scalar::Any => "any",
         }
     }
 }
@@ -62,6 +66,12 @@ impl Scalar {
 pub struct ValueType {
     pub scalar: Scalar,
     pub list: bool,
+}
+
+impl ValueType {
+    pub fn is_any(self) -> bool {
+        self.scalar == Scalar::Any
+    }
 }
 
 impl std::fmt::Display for ValueType {
@@ -111,6 +121,21 @@ pub enum Number {
         /// would sometimes give a neighbouring number.
         single: f32,
     },
+}
+
+/// What an object accepts besides the fields that the template declares.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Rest {
+    pub ty: ValueType,
+    /// Whether they can also be blocks of such fields, to any depth.
+    pub deep: bool,
+}
+
+/// As in a template.
+impl std::fmt::Display for Rest {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "{} [{}]", self.ty, if self.deep { "**" } else { "*" })
+    }
 }
 
 /// An inclusive range.
@@ -224,6 +249,12 @@ pub enum TemplateStmtKind {
         path: Path,
         /// What every item contains.
         body: Vec<TemplateStmt>,
+    },
+    /// `u8 [*];` or `u8 a.b.[**];`
+    Rest {
+        /// The object that it is about, or `None` for the one around it.
+        path: Option<Path>,
+        rest: Rest,
     },
     /// `a.b = 1;`
     Assign {

@@ -125,7 +125,11 @@ impl Parser {
 
     /// The token after the current one.
     fn next(&self) -> Option<&Tok> {
-        self.tokens.get(self.index + 1).map(|token| &token.tok)
+        self.token(1)
+    }
+
+    fn token(&self, ahead: usize) -> Option<&Tok> {
+        self.tokens.get(self.index + ahead).map(|token| &token.tok)
     }
 
     fn at(&self, tok: &Tok) -> bool {
@@ -263,7 +267,20 @@ impl Parser {
     fn path(&mut self, kind: PathKind) -> Result<Path> {
         let pos = self.pos();
         let mut segments = vec![Segment::Key(self.key()?)];
-        while self.eat(&Tok::Dot) {
+        while self.at(&Tok::Dot) {
+            if self.next() == Some(&Tok::LBracket) && self.token(2) == Some(&Tok::StarStar) {
+                if kind == PathKind::Declaration {
+                    // The caller reads it, because it is not a step of the path.
+                    break;
+                }
+                self.advance();
+                let message = match kind {
+                    PathKind::Config => "`**` is not allowed in a config; name each key",
+                    _ => "`[**]` only declares fields, as in `any settings.[**];`",
+                };
+                return Err(Error::new(self.pos(), message));
+            }
+            self.advance();
             segments.push(if self.at(&Tok::LBracket) {
                 Segment::List(self.key_list(kind)?)
             } else {
@@ -277,6 +294,9 @@ impl Parser {
         let pos = self.pos();
         let items = self.list(Tok::RBracket, |p| {
             let pos = p.pos();
+            if p.at(&Tok::StarStar) {
+                return Err(Error::new(pos, "`**` must be alone in its brackets"));
+            }
             if !p.eat(&Tok::Star) {
                 return p.key().map(Some);
             }
@@ -353,7 +373,10 @@ impl Parser {
                 Definition::Local(local) => TemplateStmtKind::Local(local),
                 Definition::Function(function) => TemplateStmtKind::Function(function),
             }
-        } else if self.at_word("obj") && self.next() == Some(&Tok::LBracket) {
+        } else if self.at_word("obj")
+            && self.next() == Some(&Tok::LBracket)
+            && !matches!(self.token(2), Some(Tok::Star | Tok::StarStar))
+        {
             self.objects_field()?
         } else if self.at_word("obj") {
             self.advance();
@@ -364,7 +387,7 @@ impl Parser {
                 let message = "objects always exist; make the fields inside it optional instead";
                 return Err(Error::new(self.pos(), message));
             }
-            let path = self.path(PathKind::Declaration)?;
+            let path = self.object_path()?;
             let body = if self.at_block() {
                 self.template_block()?
             } else if self.at(&Tok::Eq) {
@@ -380,6 +403,9 @@ impl Parser {
                 if !top_level {
                     let message = "functions are allowed only at the top level";
                     return Err(Error::new(pos, message));
+                }
+                if ty.is_any() {
+                    return Err(Error::new(pos, "only fields can have the type `any`"));
                 }
                 TemplateStmtKind::Function(self.function(ty, false)?)
             } else {
@@ -412,7 +438,7 @@ impl Parser {
             return Err(Error::new(self.pos(), "lists cannot be nested"));
         }
         let optional = self.eat(&Tok::Question);
-        let path = self.path(PathKind::Declaration)?;
+        let path = self.object_path()?;
         let separate = "set the default of a list of objects in a statement of its own, after \
                         the block that describes its items";
         if self.at(&Tok::Eq) && !self.at_block() {
@@ -432,6 +458,18 @@ impl Parser {
         })
     }
 
+    /// Parses the declared path of an object or a list of objects.
+    fn object_path(&mut self) -> Result<Path> {
+        if !self.at_rest() {
+            let path = self.path(PathKind::Declaration)?;
+            if !self.at(&Tok::Dot) {
+                return Ok(path);
+            }
+        }
+        let message = "undeclared fields need a type other than `obj`, such as `any`";
+        Err(Error::new(self.pos(), message))
+    }
+
     fn at_block(&self) -> bool {
         self.at(&Tok::LBrace) || (self.at(&Tok::Eq) && self.next() == Some(&Tok::LBrace))
     }
@@ -446,18 +484,71 @@ impl Parser {
         let Tok::Ident(name) = self.tok() else {
             return Ok(None);
         };
+        // Otherwise it is a name, which it can still be.
+        let before_name = matches!(
+            self.next(),
+            Some(Tok::Ident(_) | Tok::Str(_) | Tok::Question | Tok::LBracket)
+        );
+        if name == "any" && before_name {
+            if !self.is_template {
+                return self.unexpected("a type");
+            }
+            self.advance();
+            if self.at(&Tok::LBracket) && self.next() == Some(&Tok::RBracket) {
+                return Err(Error::new(self.pos(), "`any` already includes lists"));
+            }
+            return Ok(Some(ValueType {
+                scalar: Scalar::Any,
+                list: false,
+            }));
+        }
         let Some(scalar) = Scalar::from_name(name) else {
             return Ok(None);
         };
         self.advance();
-        let list = self.eat(&Tok::LBracket);
+        let list = !self.at_rest() && self.eat(&Tok::LBracket);
         if list && !self.eat(&Tok::RBracket) {
             return self.unexpected("`]`");
         }
-        if self.at(&Tok::LBracket) {
+        if self.at(&Tok::LBracket) && !self.at_rest() {
             return Err(Error::new(self.pos(), "lists cannot be nested"));
         }
         Ok(Some(ValueType { scalar, list }))
+    }
+
+    /// Parses a type that is not for a field, so it cannot be `any`.
+    fn known_type(&mut self) -> Result<Option<ValueType>> {
+        let pos = self.pos();
+        match self.value_type()? {
+            Some(ty) if ty.is_any() => Err(Error::new(pos, "only fields can have the type `any`")),
+            ty => Ok(ty),
+        }
+    }
+
+    /// Whether `[*]` or `[**]` comes next.
+    fn at_rest(&self) -> bool {
+        self.at(&Tok::LBracket) && matches!(self.next(), Some(Tok::Star | Tok::StarStar))
+    }
+
+    /// Parses the brackets of a statement for undeclared fields, and its end. Returns
+    /// whether they can be blocks.
+    fn rest(&mut self) -> Result<bool> {
+        self.advance();
+        let deep = self.at(&Tok::StarStar);
+        self.advance();
+        if !self.eat(&Tok::RBracket) {
+            let message = match deep {
+                true => "`**` must be alone in its brackets",
+                false => "`*` must be alone in brackets without a path before them",
+            };
+            return Err(Error::new(self.pos(), message));
+        }
+        if self.at(&Tok::Eq) || self.at_word("in") {
+            let message = "undeclared fields cannot have a default or a range";
+            return Err(Error::new(self.pos(), message));
+        }
+        self.end()?;
+        Ok(deep)
     }
 
     /// Parses a `local` variable or function.
@@ -467,7 +558,7 @@ impl Parser {
             return Err(Error::new(self.pos(), message));
         }
         self.advance();
-        let Some(ty) = self.value_type()? else {
+        let Some(ty) = self.known_type()? else {
             return self.unexpected("a type other than `obj`");
         };
         if self.at_function() {
@@ -482,7 +573,7 @@ impl Parser {
             let message = "variables in a function are always local; remove `local`";
             return Err(Error::new(self.pos(), message));
         }
-        match self.value_type()? {
+        match self.known_type()? {
             Some(ty) => self.assigned(ty),
             None => self.unexpected("a variable or `return`"),
         }
@@ -512,7 +603,7 @@ impl Parser {
             return Err(Error::new(name.pos, message));
         }
         let params = self.list(Tok::RParen, |p| {
-            let Some(ty) = p.value_type()? else {
+            let Some(ty) = p.known_type()? else {
                 return p.unexpected("a parameter type");
             };
             let name = p.name()?;
@@ -572,7 +663,19 @@ impl Parser {
     }
 
     fn field(&mut self, ty: ValueType) -> Result<TemplateStmtKind> {
+        let mark = self.pos();
         let optional = self.eat(&Tok::Question);
+        let not_optional = "undeclared fields exist only if the config sets them; remove the `?`";
+        if self.at_rest() {
+            if optional {
+                return Err(Error::new(mark, not_optional));
+            }
+            let rest = Rest {
+                ty,
+                deep: self.rest()?,
+            };
+            return Ok(TemplateStmtKind::Rest { path: None, rest });
+        }
         if optional && self.at_function() {
             let message = "a function always returns a value; remove the `?`";
             return Err(Error::new(self.pos(), message));
@@ -581,6 +684,18 @@ impl Parser {
             return Err(Error::new(self.pos(), "the `?` belongs after the `[]`"));
         }
         let path = self.path(PathKind::Declaration)?;
+        if self.eat(&Tok::Dot) {
+            if optional {
+                return Err(Error::new(mark, not_optional));
+            }
+            let deep = self.rest()?;
+            let (path, rest) = (Some(path), Rest { ty, deep });
+            return Ok(TemplateStmtKind::Rest { path, rest });
+        }
+        if ty.is_any() && (self.at(&Tok::Eq) || self.at_word("in")) {
+            let message = "a field of type `any` cannot have a default or a range";
+            return Err(Error::new(self.pos(), message));
+        }
         if optional && self.at(&Tok::Eq) {
             let message = "an optional field cannot have a default here, because it would \
                            never be left out; remove the `?`";

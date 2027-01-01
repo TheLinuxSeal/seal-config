@@ -364,10 +364,16 @@ impl<'a, 't> Evaluator<'a, 't> {
             return stop(scope.origin, expr.pos, message);
         }
         // Go through list literals here, so that errors point at the element.
-        if let (true, ExprKind::List(items)) = (ty.list, &expr.kind) {
+        if let (true, ExprKind::List(items)) = (ty.list || ty.is_any(), &expr.kind) {
             let ty = ValueType { list: false, ..ty };
             let mut values = Vec::new();
             for item in items {
+                if ty.is_any()
+                    && let ExprKind::List(_) = item.kind
+                {
+                    let message = format!("{}: lists cannot be nested", self.name(target));
+                    return stop(scope.origin, item.pos, message);
+                }
                 values.push(self.typed(item, ty, target, scope)?);
             }
             return Ok(Val::List(values));
@@ -532,8 +538,11 @@ impl<'a, 't> Evaluator<'a, 't> {
         let mut found = None;
         while let Some(id) = object {
             // Keys can be chosen by the user, so they must not capture names.
+            // Neither may other undeclared fields, which the template does not know.
             if !tree.is_collection(id) {
-                found = tree.child(id, name);
+                let known =
+                    |&child: &usize| origin != Origin::Template || !tree.nodes[child].optional;
+                found = tree.child(id, name).filter(known);
                 if found.is_some() {
                     break;
                 }
@@ -596,6 +605,11 @@ impl<'a, 't> Evaluator<'a, 't> {
             }
             NodeKind::Value { ty, .. } => *ty,
         };
+        if ty.is_any() && origin == Origin::Template {
+            let path = self.tree.show(id);
+            let message = format!("`{path}` can have any type, so a template cannot refer to it");
+            return stop(origin, pos, message);
+        }
         if self.tree.is_unset(id) {
             let path = self.tree.show(id);
             let message = match origin {

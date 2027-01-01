@@ -27,6 +27,8 @@ pub enum Tok {
     Plus,
     Minus,
     Star,
+    /// In `[**]`.
+    StarStar,
     Slash,
     /// After the type of an optional field.
     Question,
@@ -55,6 +57,7 @@ impl fmt::Display for Tok {
             Tok::Plus => "+",
             Tok::Minus => "-",
             Tok::Star => "*",
+            Tok::StarStar => "**",
             Tok::Slash => "/",
             Tok::Question => "?",
         };
@@ -214,6 +217,10 @@ impl<'a> Lexer<'a> {
             ',' => Tok::Comma,
             '+' => Tok::Plus,
             '-' => Tok::Minus,
+            '*' if self.peek() == Some('*') => {
+                self.bump();
+                Tok::StarStar
+            }
             '*' => Tok::Star,
             '/' => Tok::Slash,
             '?' => Tok::Question,
