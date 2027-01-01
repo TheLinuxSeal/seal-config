@@ -53,6 +53,7 @@ fn hover(marked: &str, is_template: bool) -> Option<String> {
 
 const ROOT: &str = "memory profiles video volume local import";
 const PROFILE: &str = "name distance level on";
+const BUILT_IN: &str = "upper lower join";
 /// At the start of a statement.
 const IN_PROFILE: &str = "name distance level on import";
 
@@ -87,8 +88,8 @@ fn suggests_keys() {
 #[test]
 fn suggests_values() {
     let fields = "memory profiles video volume";
-    config("memory = |", &format!("label {fields}"));
-    config("memory = 1 + mem|", &format!("label {fields}"));
+    config("memory = |", &format!("label {BUILT_IN} {fields}"));
+    config("memory = 1 + mem|", &format!("label {BUILT_IN} {fields}"));
     config("memory = 1 |", "");
     config("memory = 1|", "");
     config("memory = 1.|", "");
@@ -97,21 +98,24 @@ fn suggests_values() {
     config("memory = video.size.|", "w h");
     config(
         "video.size.w = |",
-        &format!("label w h scale size {fields}"),
+        &format!("label {BUILT_IN} w h scale size {fields}"),
     );
     config("video.size.w = size.|", "w h");
     config(
         "local u8 mine = 1; profiles.small.on = |; local u8 f(u8 x) { return x; }",
-        &format!("true false mine f label {PROFILE} {fields} $key"),
+        &format!("true false mine f label {BUILT_IN} {PROFILE} {fields} $key"),
     );
     config(
         "local u8 f(u8 x, string[] y) { u8 z = x; return |",
-        &format!("true false x y z f label {fields}"),
+        &format!("true false x y z f label {BUILT_IN} {fields}"),
     );
     config("local u8 f(u8 x) { |", &format!("return {TYPES}"));
     config("local |", TYPES);
     config("local u8 |", "");
-    config("memory = label(\"a\", |)", &format!("label {fields}"));
+    config(
+        "memory = label(\"a\", |)",
+        &format!("label {BUILT_IN} {fields}"),
+    );
 }
 
 const TYPES: &str = "u8 u16 u32 u64 i8 i16 i32 i64 f32 f64 bool string";
@@ -127,7 +131,7 @@ fn suggests_in_templates() {
     assert_eq!(names("memory = 1 in 0..|", true), "");
     assert_eq!(
         names("local u8 a = 1; u8 f(u8 b) { return b; } memory = |", true),
-        format!("a f label {fields}")
+        format!("a f label {BUILT_IN} {fields}")
     );
 }
 
@@ -255,6 +259,66 @@ fn shows_comments() {
     );
     let found = suggest("", Pos::START, false, Some(&outline), &Mount::default());
     assert_eq!(found[0].comment, comment("mem|ory"));
+}
+
+#[test]
+fn shows_block_comments() {
+    let comment = |before: &str| {
+        let text = format!("{before}local u8 x = 1; u8 y = x;");
+        let outline = Outline::new(&text).unwrap();
+        let (line, last) = (text.lines().count(), text.lines().last().unwrap());
+        let col = last.chars().count() - 1;
+        let found = describe(
+            &text,
+            Pos { line, col },
+            true,
+            Some(&outline),
+            &Mount::default(),
+        );
+        found.unwrap().comment.unwrap_or_default()
+    };
+    for (before, expected) in [
+        ("/* One. */\n", "One."),
+        ("/* One. */ ", "One."),
+        ("/* One.\n   Two. */\n", "One.\nTwo."),
+        ("/**\r\n * One.\r\n *\r\n * Two.\r\n */\r\n", "One.\n\nTwo."),
+        ("/* Any of:\n * a\nb */\n", "Any of:\n* a\nb"),
+        ("/* One. */\n\n", ""),
+        ("/**/\n", ""),
+        ("/***/\n", ""),
+        // Only the nearest one, or all lines of the other kind.
+        ("/* One. */\n/* Two. */\n", "Two."),
+        ("// One.\n/* Two. */\n", "Two."),
+        ("/* One. */\n// Two.\n// Three.\n", "Two.\nThree."),
+        // About the statement before.
+        ("local u8 a = 1; /* One. */\n", ""),
+        ("local u8 a = 1; // One.\n// Two.\n", "Two."),
+        ("local u8 a = 1;\n/* /* \" // */\n", "/* \" //"),
+    ] {
+        assert_eq!(comment(before), expected, "{before:?}");
+    }
+    // The same for fields.
+    let text = "/* A. */ obj a { /* B. */ u8 b; u8 c; /* D. */ u8 d; }";
+    let outline = Outline::new(text).unwrap();
+    let comment = |name: &str| {
+        let text = format!("a.{name} = 1;");
+        let pos = Pos { line: 1, col: 3 };
+        let found = describe(&text, pos, false, Some(&outline), &Mount::default());
+        found.unwrap().comment
+    };
+    assert_eq!(comment("b").as_deref(), Some("B."));
+    assert_eq!(comment("c"), None);
+    assert_eq!(comment("d").as_deref(), Some("D."));
+
+    // Nothing is suggested inside one, and an open one hides nothing before it.
+    let names = |text: &str| {
+        let (text, pos) = split(text);
+        suggest(&text, pos, true, None, &Mount::default()).len()
+    };
+    assert_eq!(names("u8 a; /* | */"), 0);
+    assert_eq!(names("u8 a; /* |"), 0);
+    assert!(names("u8 a; /* */ |") > 0);
+    assert!(names("| /* open") > 0);
 }
 
 #[test]
@@ -463,11 +527,11 @@ fn starts_from_the_place_of_the_import() {
     let fields = "name distance level on memory profiles video volume";
     assert_eq!(
         names(small, "local u8 x = 1; on = |"),
-        format!("true false x label {fields} $key")
+        format!("true false x label {BUILT_IN} {fields} $key")
     );
     assert_eq!(
         names(small, "local u8 x = |"),
-        format!("true false x label {fields}")
+        format!("true false x label {BUILT_IN} {fields}")
     );
     assert_eq!(names(small, "level = video.size.|"), "w h");
 

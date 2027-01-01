@@ -22,10 +22,20 @@
       ]
     },
     "comment": {
-      "name": "comment.line.double-slash.sealconf",
-      "begin": "//",
-      "beginCaptures": { "0": { "name": "punctuation.definition.comment.sealconf" } },
-      "end": "$"
+      "patterns": [
+        {
+          "name": "comment.line.double-slash.sealconf",
+          "begin": "//",
+          "beginCaptures": { "0": { "name": "punctuation.definition.comment.sealconf" } },
+          "end": "$"
+        },
+        {
+          "name": "comment.block.sealconf",
+          "begin": "/\\*",
+          "end": "\\*/",
+          "captures": { "0": { "name": "punctuation.definition.comment.sealconf" } }
+        }
+      ]
     },
     "value": {
       "comment": "Everything after an `=` that does not open a block",

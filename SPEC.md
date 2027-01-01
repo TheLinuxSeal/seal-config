@@ -68,7 +68,9 @@ max_mem_mb=2048;profiles{small{name="Profile Small";render_distance=16;graphics_
 ## 2. Lexical rules
 
 - Files are UTF-8. Whitespace separates tokens and is otherwise ignored.
-- `//` starts a comment that runs to the end of the line.
+- `//` starts a comment that runs to the end of the line. `/*` starts one that runs to
+  the next `*/`, which can be on a later line. Comments do not nest, and can be anywhere
+  between two tokens.
 - **Identifiers** match `[A-Za-z_][A-Za-z0-9_]*` and are case-sensitive.
 - **Reserved words:** `local`, `obj`, `in`, `return`, `true`, `false`, and the type names
   in section 3.
@@ -325,9 +327,18 @@ obj[] addresses {
 
 Built-in functions are part of the language, so no file has to define them. Most give
 a value, like the functions that files define. They have fixed parameter and return
-types, follow the rules of section 5.8, and can be used in templates and configs. None
-of these exist yet. `import` (section 6.3) is different: it gives a block, and only
-configs can use it.
+types, follow the rules of section 5.8, and can be used in templates and configs:
+
+| Function | Result |
+|---|---|
+| `string upper(string text)` | the text in upper case |
+| `string lower(string text)` | the text in lower case |
+| `string join(string[] items, string separator)` | the items, with the separator between them |
+
+`upper` and `lower` use the full case mappings of Unicode, which do not depend on a
+language. The result can have a different length: `upper("ß")` is `"SS"`.
+
+`import` (section 6.3) is different: it gives a block, and only configs can use it.
 
 - **A file's own functions come first.** A call looks for a function of the same file,
   then, in a config, for a shared function of the template, and only then for a
@@ -719,9 +730,14 @@ file is also shown at the import.
 - **Adding to a list.** A list can only be set as a whole. Adding items in several
   places, as in `addresses += { ... };`, would make the result depend on statement
   order, which has no meaning elsewhere in the language.
-- **Value functions.** Possible first ones are `length`, `join`, `upper`, `lower`,
-  `min`, `max` and a conversion from numbers to strings. Some of them accept several
-  types, which user-defined functions cannot, so that needs rules first.
+- **Built-in functions for several types.** Each parameter would accept a fixed set of
+  types, and the types of the arguments would decide the type of the result, so that a
+  template can still be checked alone. Proposed:
+  - `length(x)`: the number of characters of a string, or of items of a list, as `u64`.
+  - `min(a, b)` and `max(a, b)`: two numbers. As with operators, the result is an `f64`
+    if either of them is a float.
+  - `text(x)`: an integer or a bool as a string, so that `"port " + text(80)` works.
+    Floats are left out, because an `f32` of `0.1` would become `0.10000000149011612`.
 - **Imports in templates**, for sharing declarations.
 - **Blocks as values**, which locals could hold and functions could return. That needs
   types for blocks, and rules for combining them.

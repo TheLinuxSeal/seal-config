@@ -1,0 +1,4 @@
+/* d.x.e = 1; */ d.y /* key */ = /* block */ { e = 2; }
+/* /* not nested */
+a = 1;//*/
+/* last */

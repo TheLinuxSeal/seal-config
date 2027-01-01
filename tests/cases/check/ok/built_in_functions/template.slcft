@@ -1,0 +1,5 @@
+string name = "Bob";
+string id = lower(name) + "-" + upper("x");
+string[] groups = ["a", "b"];
+string all = join(groups, ", ");
+obj users.[*] { string label = upper($key); }

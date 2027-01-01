@@ -1,0 +1,6 @@
+/* A comment
+   on several lines: "u8 x; // */
+u8 a = 6 /* in */ / 2; // one /* line
+u8 /**/ b = 2*/* two */3;
+string c = "/* text */"; /***/
+obj d.[*/* any */] { u8 e; }

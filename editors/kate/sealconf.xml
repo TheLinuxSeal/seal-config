@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE language>
-<language name="Seal Config" section="Configuration" version="3" kateversion="5.62"
+<language name="Seal Config" section="Configuration" version="4" kateversion="5.62"
           extensions="*.slcft;*.slcf;*.slcfc" casesensitive="1"
           author="TheLinuxSeal" license="MIT">
   <highlighting>
@@ -32,6 +32,7 @@
       <context name="Normal" attribute="Normal" lineEndContext="#stay">
         <DetectSpaces/>
         <Detect2Chars attribute="Comment" context="Comment" char="/" char1="/"/>
+        <Detect2Chars attribute="Comment" context="BlockComment" char="/" char1="*" beginRegion="Comment"/>
         <DetectChar attribute="String" context="String" char="&quot;"/>
         <keyword attribute="Type" context="#stay" String="types"/>
         <keyword attribute="Keyword" context="#stay" String="keywords"/>
@@ -47,6 +48,12 @@
       </context>
       <context name="Comment" attribute="Comment" lineEndContext="#pop">
         <DetectSpaces/>
+        <IncludeRules context="##Comments"/>
+        <DetectIdentifier/>
+      </context>
+      <context name="BlockComment" attribute="Comment" lineEndContext="#stay">
+        <DetectSpaces/>
+        <Detect2Chars attribute="Comment" context="#pop" char="*" char1="/" endRegion="Comment"/>
         <IncludeRules context="##Comments"/>
         <DetectIdentifier/>
       </context>
@@ -74,6 +81,7 @@
   <general>
     <comments>
       <comment name="singleLine" start="//" position="afterwhitespace"/>
+      <comment name="multiLine" start="/*" end="*/" region="Comment"/>
     </comments>
     <keywords casesensitive="1"/>
   </general>

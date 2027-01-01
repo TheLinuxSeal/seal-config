@@ -2,7 +2,7 @@
 
 use crate::assist::{Definition, definitions};
 use crate::ast::{ExprKind, ValueType};
-use crate::lexer::{Tok, Token, lex};
+use crate::lexer::{Tok, Token, comments, lex};
 use crate::parser::parse_template;
 use crate::tree::{NodeKind, ROOT, Tree, template_tree};
 use crate::{Pos, Result};
@@ -155,16 +155,44 @@ impl<'a> Source<'a> {
         }
     }
 
-    /// The text of the comments on the lines directly above a position.
+    /// The text of the comments directly above the line of a position, or directly
+    /// before the statement on that line.
     pub fn comment_above(&self, pos: Pos) -> Option<String> {
-        let line = |index: usize| {
-            let end = self.lines.get(index + 1).copied();
-            let text = &self.text[self.lines[index]..end.unwrap_or(self.text.len())];
-            let text = text.trim().strip_prefix("//")?;
-            Some(text.trim_start_matches('/').trim())
-        };
-        let last = (pos.line - 1).min(self.lines.len());
-        let mut lines: Vec<&str> = (0..last).rev().map_while(line).collect();
+        let mut pos = pos;
+        let index = self.tokens.partition_point(|token| token.pos < pos);
+        let mut before = None;
+        for token in self.tokens[..index].iter().rev() {
+            let ends = matches!(token.tok, Tok::Semi | Tok::LBrace | Tok::RBrace);
+            if ends || token.pos.line < pos.line {
+                before = Some(token);
+                break;
+            }
+            pos = token.pos;
+        }
+        let between = &self.text[before.map_or(0, |t| self.offset(t.end))..self.offset(pos)];
+        let mut found = comments(between);
+        // Comments at the end of the previous statement's line are about that one.
+        let blank = between.len() - between.trim_start().len();
+        if before.is_some() && !between[..blank].contains('\n') {
+            let last = found.iter().position(|(_, after)| after.contains('\n'));
+            found.drain(..last.map_or(0, |last| last + 1));
+        }
+        let mut lines = Vec::new();
+        for (comment, after) in found.into_iter().rev() {
+            if after.matches('\n').count() > 1 {
+                break;
+            }
+            if let Some(line) = comment.strip_prefix("//") {
+                lines.push(line.trim_start_matches('/').trim());
+                continue;
+            }
+            // Other comments are not combined with it.
+            if lines.is_empty() {
+                lines = block_comment_lines(comment);
+                lines.reverse();
+            }
+            break;
+        }
         lines.reverse();
         let text = lines.join("\n").trim().to_string();
         (!text.is_empty()).then_some(text)
@@ -178,6 +206,19 @@ impl<'a> Source<'a> {
         let start = before.map_or(0, |index| index + 1);
         self.slice(until_value_end(&self.tokens[start..]))
     }
+}
+
+/// The lines of a comment in `/* */`, without the stars that may start each line.
+fn block_comment_lines(comment: &str) -> Vec<&str> {
+    let text = comment[2..comment.len() - 2].trim_matches('*');
+    let mut lines: Vec<&str> = text.lines().map(str::trim).collect();
+    let rest = lines.iter().skip(1).filter(|line| !line.is_empty());
+    if rest.clone().count() > 0 && rest.clone().all(|line| line.starts_with('*')) {
+        for line in lines.iter_mut().skip(1) {
+            *line = line.strip_prefix('*').unwrap_or(line).trim();
+        }
+    }
+    lines
 }
 
 /// The tokens up to the end of a value.

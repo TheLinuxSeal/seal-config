@@ -78,7 +78,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>> {
     };
     let mut tokens = Vec::new();
     loop {
-        lexer.skip_blank();
+        lexer.skip_blank()?;
         let pos = lexer.pos;
         let tok = lexer.token()?;
         let done = tok == Tok::Eof;
@@ -104,6 +104,21 @@ fn is_ident_char(c: char) -> bool {
 /// Whether a key can be written without quotes, ignoring reserved words.
 pub fn is_ident(s: &str) -> bool {
     s.starts_with(is_ident_start) && s.chars().all(is_ident_char)
+}
+
+/// Finds the comments in the text between two tokens. Each comes with the blank text
+/// after it.
+pub fn comments(between: &str) -> Vec<(&str, &str)> {
+    let mut lexer = Lexer {
+        rest: between,
+        pos: Pos::START,
+    };
+    let mut found = Vec::new();
+    lexer.take_while(char::is_whitespace);
+    while let Ok(Some(comment)) = lexer.comment() {
+        found.push((comment, lexer.take_while(char::is_whitespace)));
+    }
+    found
 }
 
 struct Lexer<'a> {
@@ -135,14 +150,32 @@ impl<'a> Lexer<'a> {
         &start[..start.len() - self.rest.len()]
     }
 
-    fn skip_blank(&mut self) {
+    fn skip_blank(&mut self) -> Result<()> {
         loop {
             self.take_while(char::is_whitespace);
-            if !self.rest.starts_with("//") {
-                return;
+            if self.comment()?.is_none() {
+                return Ok(());
             }
-            self.take_while(|c| c != '\n');
         }
+    }
+
+    /// Reads a comment, if one starts here. Returns all of its text.
+    fn comment(&mut self) -> Result<Option<&'a str>> {
+        let (start, pos) = (self.rest, self.pos);
+        if start.starts_with("//") {
+            return Ok(Some(self.take_while(|c| c != '\n')));
+        }
+        if !start.starts_with("/*") {
+            return Ok(None);
+        }
+        let Some(length) = start[2..].find("*/") else {
+            return Err(Error::new(pos, "comment is missing its closing `*/`"));
+        };
+        let text = &start[..length + 4];
+        while start.len() - self.rest.len() < text.len() {
+            self.bump();
+        }
+        Ok(Some(text))
     }
 
     fn token(&mut self) -> Result<Tok> {

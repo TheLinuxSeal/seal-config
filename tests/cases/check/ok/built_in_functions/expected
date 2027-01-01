@@ -1,0 +1,1 @@
+name="Bob";id="bob-X";groups=["wheel","video"];all="wheel, video";users{kim{label="X/Bob"}sam{label="SAM"}}

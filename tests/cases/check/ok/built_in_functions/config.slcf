@@ -1,0 +1,4 @@
+local string[] own = ["X", name];
+groups = ["wheel", lower("VIDEO")];
+users.sam = {}
+users.kim.label = join(own, "/");

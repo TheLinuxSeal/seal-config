@@ -21,7 +21,7 @@ const MAX_EVAL_DEPTH: usize = 128;
 
 /// Roughly how many bytes all evaluation together may produce. Short chains of
 /// functions or strings can otherwise double their work at every step.
-const MAX_WORK: usize = 1 << 28;
+pub const MAX_WORK: usize = 1 << 28;
 
 /// Why evaluation stopped.
 enum Stop {
