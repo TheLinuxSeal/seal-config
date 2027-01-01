@@ -2,7 +2,7 @@
   "name": "seal-config",
   "displayName": "Seal Config",
   "description": "Highlighting, error checking and suggestions for Seal Config",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "publisher": "TheLinuxSeal",
   "license": "MIT",
   "icon": "icon.png",
