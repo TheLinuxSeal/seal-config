@@ -73,7 +73,8 @@ max_mem_mb=2048;profiles{small{name="Profile Small";render_distance=16;graphics_
   between two tokens.
 - **Identifiers** match `[A-Za-z_][A-Za-z0-9_]*` and are case-sensitive.
 - **Reserved words:** `local`, `obj`, `in`, `return`, `true`, `false`, and the type names
-  in section 3.
+  in section 3, except `any`. That is a type only where a name, `?` or `[` follows, and can
+  be a name elsewhere.
 - **Keys** are identifiers or quoted strings. Quotes are required if the key is
   a reserved word or not a valid identifier. `small` and `"small"` are the same
   key. Empty keys are not allowed.
@@ -96,6 +97,7 @@ max_mem_mb=2048;profiles{small{name="Profile Small";render_distance=16;graphics_
 | `T[]` | list of any type above, e.g. `u8[]`; lists cannot be nested |
 | `obj` | object containing fields |
 | `obj[]` | list of objects that all follow the same declaration (section 5.9) |
+| `any` | any number, bool, string or list, but no object; only for fields (section 5.11) |
 
 An integer is accepted where a float is expected. No other implicit conversion
 exists. A value that does not fit its type is an error; it never wraps.
@@ -182,7 +184,8 @@ declared by a typed statement whose path ends in brackets:
 - An object is either a collection or has ordinary fields, never both.
 - Repeating a declaration with the same key set is allowed. A different key set
   is an error.
-- `*` and each key may appear only once in a list. A path cannot start with brackets.
+- `*` and each key may appear only once in a list. A path cannot start with brackets;
+  `T [*];` without a path has another meaning (section 5.11).
 
 `*` permits keys but does not create them. An additional key exists only if the
 config mentions it; an empty block is enough: `profiles.custom {}`. Required
@@ -248,7 +251,8 @@ parentheses, unary `-`, and the operators below. A list can end with a comma:
 
 Collections are skipped, so a user-defined key can never capture a name. In a
 template, a reference may pass through a collection only by a key that always
-exists, such as `profiles.small.name`. A config may also use keys it has added.
+exists, such as `profiles.small.name`. A config may also use keys it has added. Only a
+config can refer to undeclared fields and to fields of type `any` (section 5.11).
 
 An optional field without a value cannot be used. In a template that includes every
 optional field without a default, because a template must be valid for any config.
@@ -366,6 +370,53 @@ return type, description and implementation of each. Checking, evaluation, and t
 editor's suggestions and descriptions should all use that table, so that adding a
 function takes one new entry and its tests.
 
+### 5.11 Undeclared fields
+
+Some applications accept settings that they do not know, for example to pass them on to
+another program. A template can describe such places. The type says what the values can
+be, and the brackets say how deep the names can go:
+
+```
+any? default_value;           // one field with a value of any type
+any settings.[**];            // fields at any depth
+
+obj connections.[*] {
+    obj general {
+        string? id;
+        any [*];              // other fields, one layer
+    }
+    any [**];                 // other fields at any depth
+}
+string labels.[**];           // any depth, but every value is a string
+```
+
+**`any`** is a type for a number, a bool, a string or a list, but not for a block.
+
+- The items of a list can be plain values of different types. They can also all be blocks,
+  which then accept any field at any depth.
+- A field of this type cannot have a default or a range. Locals, parameters and functions
+  cannot have this type.
+- An expression in a template cannot refer to such a field, because its type is not known.
+
+**`T [*];`** in a block allows fields that the template does not declare. Their values have
+the type `T`, which can be any type except `obj`.
+
+**`T [**];`** also allows blocks of such fields, nested to any depth. The path
+`T settings.[**];` is short for `obj settings { T [**]; }`. There is no such short form for
+one layer, because `T settings.[*];` declares a collection.
+
+- Declared fields come first: they keep their types and rules, and a field that is
+  declared as a value cannot become a block.
+- Neither statement creates anything. Such fields exist only if the config sets them, so
+  the type cannot have a `?`. They cannot have a default or a range.
+- An object can have one of these statements. Repeating the same one is allowed. A
+  collection cannot have one, but the objects in it can.
+- `**` stands alone in its brackets, and only in a declaration.
+
+A typo in the name of an undeclared field cannot be found. If a declared field is optional,
+a typo in its name also becomes an undeclared field. Templates should therefore use this
+only where the application really accepts other fields.
+
 ## 6. Configs
 
 A config contains assignments, blocks, and its own locals and functions. It
@@ -393,7 +444,8 @@ profiles.small.name             = label("Tiny");    // shared by the template
 - A list is a single value: setting it replaces the whole list.
 - An object may be opened several times, but setting the same field twice is an
   error.
-- Unknown fields and keys are errors.
+- Unknown fields and keys are errors, unless the template accepts undeclared fields there
+  (section 6.4).
 
 ### 6.1 Key lists
 
@@ -519,11 +571,37 @@ hash in its header (section 8.1) covers them.
 does not allow it, every import is an error. This matters for programs that compile
 configs from people they do not trust.
 
+### 6.4 Undeclared fields
+
+Where the template accepts undeclared fields (section 5.11), a config sets them like any
+others:
+
+```
+connections.home = {
+    general = {
+        id = "home";
+        "interface-name" = "eth0";
+        "autoconnect-priority" = 5 * 2;
+    }
+    ipv4 = { method = "manual"; address1 = "192.168.1.10/24"; }
+}
+settings.rules = [{ allow = true; }, { path = "/"; }];
+```
+
+- In an `any` field, the value decides the type: an integer from the `i64` minimum to the
+  `u64` maximum, an `f64`, a bool, a string or a list. Lists still cannot be nested.
+- Other rules stay the same. Blocks merge, setting a field twice is an error, and key
+  lists, imports and references such as `settings.server.port` work.
+- The first name of a reference can also be an undeclared field, as in
+  `server = { host = "a"; url = "http://" + host; }`. In a template it never is, because
+  setting a field could then change what a default means.
+- An empty block is kept.
+
 ## 7. Compilation
 
 1. Parse both files, and every file that the config imports.
 2. Collect template declarations; check types, key sets and conflicts.
-3. Expand key lists and imports in the config, then apply it; reject unknown fields, duplicates and type mismatches.
+3. Expand key lists and imports in the config, then apply it; add the undeclared fields that the template accepts; reject unknown fields, duplicates and type mismatches.
 4. Determine which keys exist: listed keys plus those the config mentions.
 5. Expand template selectors and choose each field's default by specificity.
 6. Check that every required field has a value, and leave out optional fields without one.
@@ -582,8 +660,9 @@ identical output:
   they were written. A list contains either objects or plain values, never both, and
   has no comma after the last item. `[]` is an empty list of either kind.
 - `;` appears only between a non-object value and the next field.
-- Fields follow the order in which they first appear in the template. Collection
-  keys appear in declared order, followed by added keys sorted by UTF-8 bytes.
+- Fields follow the order in which they first appear in the template, followed by
+  undeclared fields sorted by UTF-8 bytes. Collection keys appear in declared order,
+  followed by added keys sorted in the same way.
 - Keys are quoted only when necessary.
 - Integers are decimal. Floats use the shortest form that round-trips, and
   always contain a `.` or an exponent.
@@ -619,6 +698,11 @@ In a path, a number selects an item of a list, counted from 0:
 Whether a number is an item or a key depends on what it is applied to. Every reader
 can also return the number of items in a list, and open an item as an object. A
 missing item is an error that states the length of the list.
+
+For fields whose type the application does not know, every reader can return what a value
+is: an integer, a float, a bool, a string, a list or an object. An empty list does not show
+what its items would be. The items of a list of mixed types are read one at a time, as in
+`get_string("names.0")`.
 
 Readers for several languages are in `readers`. They share the test cases in
 `readers/tests`, which define their behaviour and error messages exactly.
@@ -673,6 +757,9 @@ t_stmt     = "obj" t_path END
            | "obj" t_path t_block
            | vtype t_path [ "=" expr ] [ "in" range ] END
            | vtype "?" t_path [ "in" range ] END
+           | "any" [ "?" ] t_path END
+           | ftype "[" ( "*" | "**" ) "]" END
+           | ftype t_path "." "[" "**" "]" END
            | "obj" "[" "]" [ "?" ] t_path t_block
            | t_path "=" ( expr | objects ) END
            | t_path t_block ;
@@ -702,6 +789,7 @@ c_path     = key { "." ( key | key_list ) } ;
 key_list   = "[" key { "," key } "]" ;
 
 vtype      = SCALAR_TYPE [ "[" "]" ] ;
+ftype      = vtype | "any" ;
 number     = [ "-" ] NUMBER ;
 key        = IDENT | STRING ;
 ```
@@ -744,100 +832,3 @@ file is also shown at the import.
 - **Blocks as values**, which locals could hold and functions could return. That needs
   types for blocks, and rules for combining them.
 - **Optional imports**, for files that may be missing.
-
-## 13. Proposed: undeclared fields
-
-The compiler, the exports, the NixOS module, the editors and the readers support this. It
-will move into the sections above.
-
-Some applications accept settings that they do not know, for example to pass them on to
-another program. In NixOS, most `settings` options are like this. Two additions let a
-template describe such places: the type says what the values can be, and the brackets say
-how deep the names can go.
-
-### 13.1 In templates
-
-```
-any? default_value;           // one field with a value of any type
-any settings.[**];            // fields at any depth
-
-obj profiles.[*] {
-    obj connection {
-        string? id;
-        any [*];              // other fields, one layer
-    }
-    any [**];                 // other fields at any depth
-}
-string labels.[**];           // any depth, but every value is a string
-```
-
-**`any`** is a type for a number, a bool, a string or a list, but not for a block.
-
-- The items of a list can be plain values of different types. They can also all be blocks,
-  which then accept any field at any depth.
-- A field of this type cannot have a default or a range. Locals, parameters and functions
-  cannot have this type.
-- An expression in a template cannot refer to such a field, because its type is not known.
-- It is not a reserved word. It is a type only where a name, `?` or `[` follows, so
-  existing files that use it as a name keep their meaning.
-
-**`T [*];`** in a block allows fields that the template does not declare. Their values have
-the type `T`, which can be any type except `obj`.
-
-**`T [**];`** also allows blocks of such fields, nested to any depth. The path
-`T settings.[**];` is short for `obj settings { T [**]; }`.
-
-- Declared fields come first: they keep their types and rules, and a field that is
-  declared as a value cannot become a block.
-- Neither creates anything. Such fields exist only if the config sets them, so the type
-  cannot have a `?`. Empty blocks are kept.
-- An object can have one of these statements. Repeating the same one is allowed. A
-  collection cannot have one, but the objects in it can.
-- `**` stands alone in its brackets, and only in a declaration. There are no defaults or
-  ranges for undeclared fields.
-
-### 13.2 In configs
-
-```
-profiles.home = {
-    connection = {
-        id = "home";
-        "interface-name" = "eth0";
-        "autoconnect-priority" = 5 * 2;
-    }
-    ipv4 = { method = "manual"; address1 = "192.168.1.10/24"; }
-}
-settings.rules = [{ allow = true; }, { path = "/"; }];
-```
-
-- In an `any` field, the value decides the type: an integer from the `i64` minimum to the
-  `u64` maximum, an `f64`, a bool, a string or a list. Lists still cannot be nested.
-- Other rules stay the same. Blocks merge, setting a field twice is an error, and key
-  lists, imports and references such as `settings.server.port` work.
-- In a config, the first name of a reference can be an undeclared field, as in
-  `server = { host = "a"; url = "http://" + host; }`. In a template it never is.
-  Otherwise, setting a field could change what a default means.
-
-The cost is that a typo in an undeclared field cannot be found. If a declared field is
-optional, a typo in its name also becomes an undeclared field. Templates should therefore
-use this only where the application really accepts other fields.
-
-### 13.3 Compiled files and readers
-
-The format does not change, and stays at version 1. Undeclared fields follow the declared
-ones, sorted by UTF-8 bytes like added keys. The text already shows whether a value is an
-integer, a float, a bool, a string, a list or an object.
-
-To look through unknown fields, every reader has a function that returns which of these
-six a value is. An empty list does not show what its items would be. The items of a list of
-mixed types are read one at a time, as in `get_string("names.0")`.
-
-### 13.4 NixOS
-
-- Options that accept undeclared fields get a statement with `[*]` or `[**]`. Options that
-  mix types, such as text and numbers, become `any?`. NixOS still checks the values.
-- Options that accept any data, or both plain values and blocks, become objects with
-  `any [**];`, because nearly all of them are used with blocks.
-- Strings in `any` fields stay text. They are not turned into packages, and a path such as
-  `"./key.txt"` is not resolved, because nothing says what the text means.
-- Options that need a function or other Nix code still need a Nix module, as does `null`.

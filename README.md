@@ -80,6 +80,28 @@ Paths start with `./` or `../`, and are relative to the file that contains the i
 An import never overrides anything: setting the same field in two files is an error that
 names both.
 
+## Fields that the template does not know
+
+A name that the template does not declare is normally a mistake. If your application
+accepts other settings, for example to pass them on to another program, the template can
+say so:
+
+```
+obj server {
+    u16 port = 8080;
+    any [*];              // other fields, one layer
+}
+any plugins.[**];         // fields at any depth
+```
+
+```
+server = { port = 80; motd = "Hello"; }
+plugins.chat.colors = { admin = "red"; levels = [1, 2, 3]; }
+```
+
+`port` is still checked. Write a type such as `string` instead of `any` to accept only that
+type.
+
 ## Install
 
 Download `sealconf` for Linux, Windows or macOS from the
