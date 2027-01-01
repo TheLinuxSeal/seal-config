@@ -102,3 +102,21 @@ jobs:
             target/msvc/$reader.exe invalid readers/tests/invalid/*.slcfc \
               valid readers/tests/valid/*.slcfc load target/compiled/*.slcfc
           done
+
+  nix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      # Pinned to a commit, since a tag could be changed.
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+
+      - name: Style
+        run: nix run --inputs-from . nixpkgs#nixfmt -- --check flake.nix package.nix nix/*.nix
+
+      # Builds the compiler, and evaluates a NixOS system that uses the module.
+      - name: Flake checks
+        run: nix flake check --print-build-logs
+
+      - name: Flake outputs for the other systems
+        run: nix flake check --all-systems --no-build
