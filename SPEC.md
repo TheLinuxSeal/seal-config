@@ -744,3 +744,98 @@ file is also shown at the import.
 - **Blocks as values**, which locals could hold and functions could return. That needs
   types for blocks, and rules for combining them.
 - **Optional imports**, for files that may be missing.
+
+## 13. Proposed: undeclared fields
+
+Nothing in this section works yet.
+
+Some applications accept settings that they do not know, for example to pass them on to
+another program. In NixOS, most `settings` options are like this. Two additions let a
+template describe such places: the type says what the values can be, and the brackets say
+how deep the names can go.
+
+### 13.1 In templates
+
+```
+any? default_value;           // one field with a value of any type
+any settings.[**];            // fields at any depth
+
+obj profiles.[*] {
+    obj connection {
+        string? id;
+        any [*];              // other fields, one layer
+    }
+    any [**];                 // other fields at any depth
+}
+string labels.[**];           // any depth, but every value is a string
+```
+
+**`any`** is a type for a number, a bool, a string or a list, but not for a block.
+
+- The items of a list can be plain values of different types. They can also all be blocks,
+  which then accept any field at any depth.
+- A field of this type cannot have a default or a range. Locals, parameters and functions
+  cannot have this type.
+- An expression in a template cannot refer to such a field, because its type is not known.
+- It is not a reserved word. It is a type only where a name, `?` or `[` follows, so
+  existing files that use it as a name keep their meaning.
+
+**`T [*];`** in a block allows fields that the template does not declare. Their values have
+the type `T`, which can be any type except `obj`.
+
+**`T [**];`** also allows blocks of such fields, nested to any depth. The path
+`T settings.[**];` is short for `obj settings { T [**]; }`.
+
+- Declared fields come first: they keep their types and rules, and a field that is
+  declared as a value cannot become a block.
+- Neither creates anything. Such fields exist only if the config sets them, so the type
+  cannot have a `?`. Empty blocks are kept.
+- An object can have one of these statements. Repeating the same one is allowed. A
+  collection cannot have one, but the objects in it can.
+- `**` stands alone in its brackets, and only in a declaration. There are no defaults or
+  ranges for undeclared fields.
+
+### 13.2 In configs
+
+```
+profiles.home = {
+    connection = {
+        id = "home";
+        "interface-name" = "eth0";
+        "autoconnect-priority" = 5 * 2;
+    }
+    ipv4 = { method = "manual"; address1 = "192.168.1.10/24"; }
+}
+settings.rules = [{ allow = true; }, { path = "/"; }];
+```
+
+- In an `any` field, the value decides the type: an integer from the `i64` minimum to the
+  `u64` maximum, an `f64`, a bool, a string or a list. Lists still cannot be nested.
+- Other rules stay the same. Blocks merge, setting a field twice is an error, and key
+  lists, imports and references such as `settings.server.port` work.
+- The first name of a reference never finds an undeclared field, just as it skips
+  collections. Otherwise, adding a field could change what a default in the template
+  means.
+
+The cost is that a typo in an undeclared field cannot be found. If a declared field is
+optional, a typo in its name also becomes an undeclared field. Templates should therefore
+use this only where the application really accepts other fields.
+
+### 13.3 Compiled files and readers
+
+The format does not change, and stays at version 1. Undeclared fields follow the declared
+ones, sorted by UTF-8 bytes like added keys. The text already shows whether a value is an
+integer, a float, a bool, a string, a list or an object.
+
+Readers can load such files and read fields whose type the application knows. To look
+through unknown fields, each gets one new function that returns which of these six a value
+is. An empty list does not show what its items would be.
+
+### 13.4 NixOS
+
+- Options that accept undeclared fields get a statement with `[*]` or `[**]`. Options that
+  mix types, such as text and numbers, become `any?`. NixOS still checks the values.
+- Strings in these fields stay text. They are not turned into packages, and a path such as
+  `"./key.txt"` is not resolved, because nothing says what the text means.
+- Options that need a function or other Nix code still need a Nix module. So do `null`, and
+  the few declared options that accept either a plain value or a block.
