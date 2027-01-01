@@ -44,15 +44,50 @@
                   environment.etc.greeting.text = config.my.greeting;
                 };
               };
+            # Declares users in the same way as Home Manager.
+            homeManager =
+              { lib, config, ... }:
+              let
+                user =
+                  { config, ... }:
+                  {
+                    options.home.stateVersion = lib.mkOption { type = lib.types.str; };
+                    options.programs = lib.optionalAttrs (config.home.stateVersion != "") {
+                      git.enable = lib.mkEnableOption "Git";
+                    };
+                  };
+              in
+              {
+                options.home-manager = {
+                  sharedModules = lib.mkOption {
+                    type = lib.types.listOf lib.types.raw;
+                    default = [ ];
+                  };
+                  users = lib.mkOption {
+                    type = lib.types.attrsOf (
+                      lib.types.submoduleWith { modules = [ user ] ++ config.home-manager.sharedModules; }
+                    );
+                    default = { };
+                    visible = "shallow";
+                  };
+                };
+              };
             system = nixpkgs.lib.nixosSystem {
               modules = [
                 self.nixosModules.default
                 greeting
+                homeManager
                 (
                   { pkgs, ... }:
                   {
-                    seal-config.src = [ ./nix/example/system.slcf ];
-                    seal-config.modules = [ greeting ];
+                    seal-config.src = [
+                      ./nix/example/system.slcf
+                      ./nix/example/home.slcf
+                    ];
+                    seal-config.modules = [
+                      greeting
+                      homeManager
+                    ];
                     environment.systemPackages = [ pkgs.hello ];
                     nixpkgs.hostPlatform = "x86_64-linux";
                     boot.loader.grub.enable = false;
@@ -64,7 +99,12 @@
                 )
               ];
             };
-            inherit (system.config) environment networking users;
+            inherit (system.config)
+              environment
+              home-manager
+              networking
+              users
+              ;
           in
           assert import ./nix/test.nix { inherit (nixpkgs) lib; };
           assert networking.hostName == "laptop";
@@ -74,6 +114,8 @@
               "10.0.0.5/8"
             ];
           assert users.users.sam.shell == system.pkgs.zsh;
+          assert home-manager.users.sam.home.stateVersion == "26.11";
+          assert home-manager.users.sam.programs.git.enable;
           assert environment.etc.greeting.text == "Hello from laptop";
           assert nixpkgs.lib.all (name: builtins.elem system.pkgs.${name} environment.systemPackages) [
             "hello"

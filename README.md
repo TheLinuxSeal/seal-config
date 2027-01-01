@@ -182,6 +182,7 @@ in the usual way, and any module can add files to `seal-config.src`.
   as text and numbers. Set those in a Nix module. An option also cannot be set to `null`.
 - **Options from other modules**, your own or another flake's, work after you also list
   the modules that declare them: `seal-config.modules = [ ./my-desktop.nix ];`.
+- **Home Manager** is such a module, see [below](#home-manager).
 - **On ARM**, set `seal-config.system = "aarch64-linux";`.
 - The config is built while Nix evaluates, like `load` above.
 
@@ -193,6 +194,43 @@ nix build .#nixosConfigurations.laptop.config.system.build.sealTemplate -o syste
 ```
 
 This file is only for the editor, so add it to `.gitignore`.
+
+#### Home Manager
+
+With [Home Manager](https://github.com/nix-community/home-manager) in the inputs of your
+flake, list its module twice, once for NixOS and once for the template:
+
+```nix
+modules = [
+  seal-config.nixosModules.default
+  home-manager.nixosModules.home-manager
+  ./hardware-configuration.nix
+  {
+    seal-config.src = [ ./system.slcf ];
+    seal-config.modules = [ home-manager.nixosModules.home-manager ];
+  }
+];
+```
+
+Then set its options in the same files. The name needs quotes because of the hyphen:
+
+```
+"home-manager".useGlobalPkgs = true;
+"home-manager".users.sam = {
+    home.stateVersion = "26.11";
+    programs.git.enable = true;
+}
+```
+
+The users must also exist in NixOS, like `users.users.sam` above.
+
+Many programs have a `settings` option without a fixed type, such as
+`programs.git.settings`. Set those, and `home.sessionVariables`, in a Nix module. Both
+can configure the same user:
+
+```nix
+{ home-manager.users.sam.programs.git.settings.user.name = "Sam"; }
+```
 
 ## More
 

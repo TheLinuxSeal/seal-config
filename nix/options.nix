@@ -192,8 +192,17 @@ let
         || (options.internal or false)
         || (options.readOnly or false)
         # The options inside it are hidden, often because it contains a whole system.
-        # Check this before looking inside.
-        || (visible == "shallow" && options.type.getSubModules or null != null)
+        # Check this before looking inside. Home Manager only hides its users to keep
+        # them out of the NixOS manual.
+        || (
+          visible == "shallow"
+          && options.type.getSubModules or null != null
+          &&
+            options.loc != [
+              "home-manager"
+              "users"
+            ]
+        )
         || found == null
       then
         null

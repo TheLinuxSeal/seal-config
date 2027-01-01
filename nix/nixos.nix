@@ -29,6 +29,16 @@ let
             nixpkgs.hostPlatform = lib.mkOverride 1400 cfg.system;
             system.stateVersion = lib.mkOverride 1400 lib.trivial.release;
           }
+          # Home Manager needs this to describe the options of its users. It does not end
+          # up in the real system.
+          (
+            { options, ... }:
+            {
+              config = lib.optionalAttrs (options ? home-manager.sharedModules) {
+                home-manager.sharedModules = [ { home.stateVersion = lib.mkOverride 1400 "25.05"; } ];
+              };
+            }
+          )
         ];
       };
       described = tools.describe (removeAttrs base.options [ "seal-config" ]);
