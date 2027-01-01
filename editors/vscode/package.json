@@ -2,9 +2,10 @@
   "name": "seal-config",
   "displayName": "Seal Config",
   "description": "Highlighting, error checking and suggestions for Seal Config",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "publisher": "TheLinuxSeal",
   "license": "MIT",
+  "icon": "icon.png",
   "repository": {
     "type": "git",
     "url": "https://github.com/TheLinuxSeal/seal-config.git",
