@@ -78,6 +78,7 @@ fn show_config(stmts: &[ConfigStmt]) -> String {
                 format!("{}={};", show_path(path), show_expr(value))
             }
             ConfigStmt::Local(_) | ConfigStmt::Function(_) => String::new(),
+            ConfigStmt::Import(import) => format!("import({:?});", import.path),
             ConfigStmt::Block { path, body } => {
                 format!("{}{{{}}}", show_path(path), show_config(body))
             }
@@ -126,6 +127,26 @@ fn show_expr(expr: &Expr) -> String {
 
 fn config(src: &str) -> String {
     show_config(&parse_config(src).unwrap())
+}
+
+#[test]
+fn imports_are_blocks() {
+    let cases = [
+        ("import(\"./a\");", "import(\"./a\");"),
+        ("a.b = import(\"../a b\");", "a.b{import(\"../a b\");}"),
+        ("a { import(\"./a\") }", "a{import(\"./a\");}"),
+        ("a = [import(\"./a\"), {},];", "a=[{import(\"./a\");},{}];"),
+        ("a = [{}, import(\"./a\")];", "a=[{},{import(\"./a\");}];"),
+        // Only a name, unless a parenthesis follows.
+        ("import = 1; a = import;", "import=1;a=import;"),
+        (
+            "import.x { import = [import]; }",
+            "import.x{import=[import];}",
+        ),
+    ];
+    for (src, expected) in cases {
+        assert_eq!(config(src), expected);
+    }
 }
 
 fn expr(src: &str) -> String {

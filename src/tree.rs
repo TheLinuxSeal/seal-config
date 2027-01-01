@@ -7,12 +7,13 @@
 //! that passes is valid for any config. The second pass applies the config.
 
 use crate::ast::*;
-use crate::config::{Children, ConfigKind, ConfigNode, merge};
+use crate::config::{Children, ConfigKind, ConfigNode, Merging, Scopes};
+use crate::error::{Origin, Place};
 use crate::eval::evaluate;
 use crate::parser::{Part, show_key, show_path};
 use crate::rules::{Definitions, Rule, RuleKind, Step, collect};
 use crate::types::{Data, Val, convert_number};
-use crate::{Diagnostic, Error, Fields, MAX_FIELDS, Pos, Result, Source};
+use crate::{ConfigFiles, Diagnostic, Error, Fields, MAX_FIELDS, Pos, Result, Source};
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 
@@ -64,7 +65,7 @@ pub enum NodeKind<'a> {
         /// The config's value, or else the most specific default. `None` for an
         /// optional field that is not set, and for a required field when checking a
         /// template alone.
-        value: Option<(Source, &'a Expr)>,
+        value: Option<(Origin, &'a Expr)>,
     },
     /// A list of objects.
     List {
@@ -110,6 +111,17 @@ impl<'a> Tree<'a> {
 
     pub fn child(&self, id: usize, name: &'a str) -> Option<usize> {
         self.index.get(&(id, name)).copied()
+    }
+
+    /// The child of a node that a step leads to, if there is one.
+    pub fn step(&self, id: usize, part: Part<'a>) -> Option<usize> {
+        match part {
+            Part::Key(name) => self.child(id, name),
+            Part::Item(index) => match &self.nodes[id].kind {
+                NodeKind::List { items, .. } => items.as_ref()?.get(index?).copied(),
+                _ => None,
+            },
+        }
     }
 
     pub fn is_collection(&self, id: usize) -> bool {
@@ -190,10 +202,15 @@ pub fn template_tree(template: &[TemplateStmt]) -> Result<Tree<'_>> {
 }
 
 fn build_alone<'a>(rules: &[Rule<'a>]) -> Result<Tree<'a>> {
-    let mut mistakes = Vec::new();
-    let tree = build(rules, None, &mut 0, &mut mistakes)?;
+    let mut merging = Merging::new(&[]);
+    let tree = build(rules, None, &mut merging)?;
     // These can only be in the items of a default.
-    match mistakes.into_iter().map(|e| e.error).min_by_key(|e| e.pos) {
+    match merging
+        .mistakes
+        .into_iter()
+        .map(|e| e.error)
+        .min_by_key(|e| e.pos)
+    {
         Some(first) => Err(first),
         None => Ok(tree),
     }
@@ -216,50 +233,73 @@ fn check_rules(template: &[TemplateStmt]) -> Result<(Definitions<'_>, Vec<Rule<'
 /// mistake in the config, but only the first in the template.
 pub fn resolve(
     template: &[TemplateStmt],
-    config: &[ConfigStmt],
+    config: &ConfigFiles,
 ) -> std::result::Result<Node, Vec<Diagnostic>> {
     let template_error = |e| vec![Source::Template.error(e)];
-    let config_error = |e| vec![Source::Config.error(e)];
 
     let (template_defs, rules) = check_rules(template).map_err(template_error)?;
-    let config_defs = Definitions::of_config(config).map_err(config_error)?;
+    if !config.errors().is_empty() {
+        return Err(config.errors().to_vec());
+    }
+    let (mut defs, mut errors) = (Vec::new(), Vec::new());
+    for (index, file) in config.files().iter().enumerate() {
+        match Definitions::of_config(&file.stmts) {
+            Ok(found) => defs.push(found),
+            Err(error) => errors.push(config.diagnostic(index, error)),
+        }
+    }
+    if !errors.is_empty() {
+        return Err(errors);
+    }
 
-    let (mut count, mut mistakes) = (0, Vec::new());
-    let children = merge(config, &[], &mut count, &mut mistakes).map_err(config_error)?;
-    let mut errors: Vec<Diagnostic> = mistakes
-        .into_iter()
-        .map(|e| Source::Config.error(e))
-        .collect();
+    let mut merging = Merging::new(config.files());
+    let children = match merging.config() {
+        Ok(children) => children,
+        Err(mistake) => return Err(vec![merging.diagnostic(mistake)]),
+    };
     let root = ConfigNode {
-        pos: Pos::START,
-        list_pos: None,
+        place: Origin::Config(0).at(Pos::START),
+        list: None,
         kind: ConfigKind::Object(children),
     };
-    let tree = build(&rules, Some(&root), &mut count, &mut errors).map_err(template_error)?;
-    let values = evaluate(&tree, &template_defs, Some(&config_defs));
+    let tree = build(&rules, Some(&root), &mut merging).map_err(template_error)?;
+    let scopes = Scopes {
+        files: &defs,
+        units: &merging.units,
+        homes: &merging.homes,
+    };
+    let values = evaluate(&tree, &template_defs, Some(&scopes));
 
+    let mut mistakes = std::mem::take(&mut merging.mistakes);
     match values {
-        Ok(values) if errors.is_empty() => {
+        Ok(values) if mistakes.is_empty() => {
             return tree.finish(ROOT, &values).ok_or_else(|| {
-                config_error(Error::new(Pos::START, "internal error: a value is missing"))
+                let error = Error::new(Pos::START, "internal error: a value is missing");
+                vec![Source::Config(0).error(error)]
             });
         }
         Ok(_) => {}
-        Err(more) => errors.extend(more),
+        Err(more) => mistakes.extend(more),
     }
+    errors.extend(mistakes.into_iter().map(|m| merging.diagnostic(m)));
     errors.sort_by_key(|e| (e.source, e.error.pos));
     errors.dedup();
+    // A mistake in a file that is imported in several places needs to be fixed only once.
+    let mut seen = HashSet::new();
+    errors.retain(|e| match e.source {
+        Source::Template | Source::Config(0) => true,
+        Source::Config(file) => seen.insert((file, e.error.pos, e.error.message.clone())),
+    });
     Err(errors)
 }
 
 /// `config` is `None` when checking the template alone. Mistakes in the config,
-/// and in the items of a template's lists, are added to `errors`; an `Err` is any
+/// and in the items of a template's lists, are added to `merging`; an `Err` is any
 /// other mistake in the template.
 fn build<'a>(
     rules: &[Rule<'a>],
     config: Option<&ConfigNode<'a>>,
-    count: &mut usize,
-    errors: &mut Vec<Diagnostic>,
+    merging: &mut Merging<'a>,
 ) -> Result<Tree<'a>> {
     let active = rules.iter().map(|rule| Active {
         rule,
@@ -267,14 +307,12 @@ fn build<'a>(
     });
     let mut builder = Builder {
         applying: config.is_some(),
-        source: Source::Config,
         path: Vec::new(),
-        count,
         tree: Tree::default(),
-        errors,
+        merging,
     };
     let context = Context {
-        pos: Pos::START,
+        place: Origin::Template.at(Pos::START),
         new_key: None,
     };
     let root = builder.tree.add(Part::Key(""), None, false);
@@ -302,23 +340,18 @@ impl Active<'_, '_> {
 #[derive(Clone, Copy)]
 struct Context {
     /// The nearest enclosing object that the config mentions.
-    pos: Pos,
+    place: Place,
     /// Path length and position of the nearest key added by the config.
-    new_key: Option<(usize, Pos)>,
+    new_key: Option<(usize, Place)>,
 }
 
 struct Builder<'a, 'e> {
     /// Whether the fields being built must have values, unlike when checking a
     /// template alone.
     applying: bool,
-    /// Which file sets the fields being built. This is the template inside the
-    /// items of a default.
-    source: Source,
     path: Vec<Part<'a>>,
     tree: Tree<'a>,
-    /// How many fields the config has set so far.
-    count: &'e mut usize,
-    errors: &'e mut Vec<Diagnostic>,
+    merging: &'e mut Merging<'a>,
 }
 
 impl<'a> Builder<'a, '_> {
@@ -360,17 +393,20 @@ impl<'a> Builder<'a, '_> {
         }
 
         if let Some(config) = config {
-            context.pos = config.pos;
+            context.place = config.place;
         }
         if value.is_some() {
             return self.value(&rules, config, context);
         }
         let empty = Children::new();
-        let children = match config.map(|config| (&config.kind, config.pos)) {
+        let children = match config.map(|config| (&config.kind, config.place)) {
             None => &empty,
             Some((ConfigKind::Object(children), _)) => children,
-            Some((ConfigKind::Value(_), pos)) => {
-                self.mistake(pos, format!("`{}` is an object, not a value", self.show()));
+            Some((ConfigKind::Value(_), place)) => {
+                self.mistake(
+                    place,
+                    format!("`{}` is an object, not a value", self.show()),
+                );
                 return Ok(NodeKind::Broken);
             }
         };
@@ -421,13 +457,13 @@ impl<'a> Builder<'a, '_> {
         for (name, child) in config {
             if !index.contains_key(name) {
                 let path = self.show_child(name);
-                self.mistake(child.pos, format!("unknown field `{path}`"));
-            } else if let Some(pos) = child.list_pos {
+                self.mistake(child.place, format!("unknown field `{path}`"));
+            } else if let Some(place) = child.list {
                 let message = format!(
                     "`{}` has no key set, so brackets cannot be used",
                     self.show()
                 );
-                self.mistake(pos, message);
+                self.mistake(place, message);
             }
         }
         let mut nodes = Vec::new();
@@ -461,7 +497,7 @@ impl<'a> Builder<'a, '_> {
                     keys.push(name);
                 } else {
                     let message = self.unknown_key(name, key_set);
-                    self.mistake(child.pos, message);
+                    self.mistake(child.place, message);
                 }
             }
         } else {
@@ -506,7 +542,7 @@ impl<'a> Builder<'a, '_> {
             if let Some(set) = set
                 && !listed.contains(name)
             {
-                context.new_key = Some((depth + 1, set.pos));
+                context.new_key = Some((depth + 1, set.place));
             }
             let child = self
                 .tree
@@ -629,15 +665,15 @@ impl<'a> Builder<'a, '_> {
             true => None,
             false => Some(self.item(id, None, &item_rules, None, context)?),
         };
-        let (source, value) = match config.map(|config| (&config.kind, config.pos)) {
-            Some((ConfigKind::Value(expr), _)) => (self.source, Some(*expr)),
-            Some((ConfigKind::Object(_), pos)) => {
+        let (origin, value) = match config.map(|config| (&config.kind, config.place)) {
+            Some((ConfigKind::Value(expr), place)) => (place.origin, Some(*expr)),
+            Some((ConfigKind::Object(_), place)) => {
                 let path = self.show();
                 let message = format!("`{path}` is a list of objects; write `[{{ ... }}]`");
-                self.mistake(pos, message);
+                self.mistake(place, message);
                 return Ok(NodeKind::Broken);
             }
-            None => (Source::Template, default),
+            None => (Origin::Template, default),
         };
         let Some(value) = value else {
             if self.applying && !optional {
@@ -653,10 +689,9 @@ impl<'a> Builder<'a, '_> {
             });
         };
 
-        let outer = (self.source, self.applying);
-        (self.source, self.applying) = (source, true);
-        let items = self.items(id, value, &item_rules);
-        (self.source, self.applying) = outer;
+        let outer = std::mem::replace(&mut self.applying, true);
+        let items = self.items(id, value, origin, &item_rules);
+        self.applying = outer;
         Ok(match items? {
             None => NodeKind::Broken,
             items => NodeKind::List {
@@ -673,6 +708,7 @@ impl<'a> Builder<'a, '_> {
         &mut self,
         list: usize,
         value: &'a Expr,
+        origin: Origin,
         rules: &[Active<'a, '_>],
     ) -> Result<Option<Vec<usize>>> {
         let items = match &value.kind {
@@ -681,33 +717,30 @@ impl<'a> Builder<'a, '_> {
             _ => {
                 let path = self.show();
                 let message = format!("`{path}` is a list of objects; write `[{{ ... }}]`");
-                self.mistake(value.pos, message);
+                self.mistake(origin.at(value.pos), message);
                 return Ok(None);
             }
         };
         let mut nodes = Vec::new();
         for (index, item) in items.iter().enumerate() {
             self.path.push(Part::Item(Some(index)));
-            let mut mistakes = Vec::new();
-            let children = merge(&item.body, &self.path, self.count, &mut mistakes);
+            let children = self.merging.object(&item.body, origin, &self.path);
             self.path.pop();
-            for error in mistakes {
-                self.mistake(error.pos, error.message);
-            }
             let children = match children {
                 Ok(children) => children,
-                Err(error) => {
-                    self.mistake(error.pos, error.message);
+                Err(mistake) => {
+                    self.merging.mistakes.push(mistake);
                     return Ok(None);
                 }
             };
+            let place = origin.at(item.pos);
             let config = ConfigNode {
-                pos: item.pos,
-                list_pos: None,
+                place,
+                list: None,
                 kind: ConfigKind::Object(children),
             };
             let context = Context {
-                pos: item.pos,
+                place,
                 new_key: None,
             };
             nodes.push(self.item(list, Some(index), rules, Some(&config), context)?);
@@ -785,17 +818,20 @@ impl<'a> Builder<'a, '_> {
         let range = range.map(|range| self.range(range, ty)).transpose()?;
         let default = self.most_specific(&defaults)?;
 
-        let value = match config.map(|config| (&config.kind, config.pos)) {
-            Some((ConfigKind::Value(expr), _)) => Some((self.source, *expr)),
-            Some((ConfigKind::Object(_), pos)) => {
-                self.mistake(pos, format!("`{}` is a `{ty}`, not an object", self.show()));
+        let value = match config.map(|config| (&config.kind, config.place)) {
+            Some((ConfigKind::Value(expr), place)) => Some((place.origin, *expr)),
+            Some((ConfigKind::Object(_), place)) => {
+                self.mistake(
+                    place,
+                    format!("`{}` is a `{ty}`, not an object", self.show()),
+                );
                 return Ok(NodeKind::Broken);
             }
             None if self.applying && default.is_none() && !optional => {
                 self.missing(context);
                 return Ok(NodeKind::Broken);
             }
-            None => default.map(|expr| (Source::Template, expr)),
+            None => default.map(|expr| (Origin::Template, expr)),
         };
         Ok(NodeKind::Value {
             ty,
@@ -863,15 +899,14 @@ impl<'a> Builder<'a, '_> {
     }
 
     /// Records a mistake in the values being applied.
-    fn mistake(&mut self, pos: Pos, message: String) {
-        self.errors
-            .push(self.source.error(Error::new(pos, message)));
+    fn mistake(&mut self, place: Place, message: String) {
+        self.merging.mistakes.push(place.mistake(message));
     }
 
     fn missing(&mut self, context: Context) {
-        let Some((depth, pos)) = context.new_key else {
+        let Some((depth, place)) = context.new_key else {
             let message = format!("missing required field `{}`", self.show());
-            return self.mistake(context.pos, message);
+            return self.mistake(context.place, message);
         };
         // The key may be a misspelling of an existing one, so say it is new.
         let collection = show_path(&self.path[..depth - 1]);
@@ -885,6 +920,6 @@ impl<'a> Builder<'a, '_> {
             let field = show_path(field);
             format!("new key {key:?} in `{collection}` is missing required field `{field}`")
         };
-        self.mistake(pos, message);
+        self.mistake(place, message);
     }
 }

@@ -107,6 +107,15 @@ impl Val {
         self.kind().map_or("a list", Kind::describe)
     }
 
+    /// Whether the value and everything in it is known.
+    pub fn is_known(&self) -> bool {
+        match self {
+            Val::Unknown { .. } => false,
+            Val::List(items) => items.iter().all(Val::is_known),
+            _ => true,
+        }
+    }
+
     /// Roughly how many bytes the value uses.
     pub fn size(&self) -> usize {
         size_of::<Val>()

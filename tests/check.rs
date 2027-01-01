@@ -1,6 +1,6 @@
 use sealconf::{
-    Diagnostic, Format, MAX_NESTING, Source, check_template, compile, export, load, parse_config,
-    parse_template, resolve,
+    ConfigFiles, Diagnostic, Format, MAX_NESTING, Source, check_template, compile, export, load,
+    parse_config, parse_template, resolve,
 };
 use std::fs;
 use std::path::PathBuf;
@@ -503,10 +503,10 @@ fn damaged_cases() {
                     "{template} {config}"
                 );
             }
-            let (Ok(template), Ok(config)) = (parse_template(&template), parse_config(&config))
-            else {
+            let (Ok(template), Ok(_)) = (parse_template(&template), parse_config(&config)) else {
                 continue;
             };
+            let config = ConfigFiles::single(&config);
             parsed += 1;
             let first = check_template(&template).err();
             let Err(errors) = resolve(&template, &config) else {

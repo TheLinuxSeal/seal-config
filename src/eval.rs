@@ -5,10 +5,13 @@
 //! then fully checked, but only errors that no config can avoid are reported.
 
 use crate::ast::*;
+use crate::builtins::{self, Builtin};
+use crate::config::Scopes;
+use crate::error::{Mistake, Origin};
 use crate::rules::Definitions;
 use crate::tree::{NodeKind, ROOT, Tree};
 use crate::types::{Val, convert_number};
-use crate::{Diagnostic, Error, Pos, Source};
+use crate::{Error, Pos};
 use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashMap};
 
@@ -22,7 +25,7 @@ const MAX_WORK: usize = 1 << 28;
 
 /// Why evaluation stopped.
 enum Stop {
-    Error(Diagnostic),
+    Error(Mistake),
     /// The cause has already been reported elsewhere.
     Reported,
 }
@@ -40,15 +43,15 @@ enum State {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum Item<'a> {
     Field(usize),
-    Local(Source, &'a str),
+    Local(Origin, &'a str),
     /// The check of a function's body.
-    Function(Source, &'a str),
+    Function(Origin, &'a str),
 }
 
 /// Where an expression is, which decides what its names mean.
 #[derive(Clone, Copy)]
 struct Scope<'a, 's> {
-    source: Source,
+    origin: Origin,
     /// The field being set, or `None` in a local or function.
     field: Option<usize>,
     /// The parameters of the enclosing function and its variables so far.
@@ -58,14 +61,20 @@ struct Scope<'a, 's> {
 }
 
 impl<'a> Scope<'a, '_> {
-    fn outside_function(source: Source, field: Option<usize>) -> Self {
+    fn outside_function(origin: Origin, field: Option<usize>) -> Self {
         Scope {
-            source,
+            origin,
             field,
             names: &[],
             pending: &[],
         }
     }
+}
+
+#[derive(Clone, Copy)]
+enum Callee<'a> {
+    Defined(Origin, &'a Function),
+    BuiltIn(&'static Builtin),
 }
 
 /// What an expression's value is for. Used in messages.
@@ -82,13 +91,12 @@ enum Target<'a> {
 pub fn evaluate<'a>(
     tree: &Tree<'a>,
     template: &Definitions<'a>,
-    config: Option<&Definitions<'a>>,
-) -> Result<Vec<Option<Val>>, Vec<Diagnostic>> {
-    let none = Definitions::default();
+    config: Option<&Scopes<'a, '_>>,
+) -> Result<Vec<Option<Val>>, Vec<Mistake>> {
     let mut evaluator = Evaluator {
         tree,
         template,
-        config: config.unwrap_or(&none),
+        units: config.map_or(Vec::new(), |config| config.resolve(tree)),
         checking: config.is_none(),
         fields: vec![None; tree.nodes.len()],
         locals: HashMap::new(),
@@ -128,39 +136,44 @@ fn literal(expr: &Expr) -> Option<Number> {
 struct Evaluator<'a, 't> {
     tree: &'t Tree<'a>,
     template: &'t Definitions<'a>,
-    config: &'t Definitions<'a>,
+    /// For each unit of the config, its definitions and the object that it adds to.
+    /// That is `None` if a mistake that has already been reported is in the way.
+    units: Vec<(&'t Definitions<'a>, Option<usize>)>,
     /// Whether the template is being checked alone.
     checking: bool,
     fields: Vec<Option<State>>,
-    locals: HashMap<(Source, &'a str), State>,
+    locals: HashMap<(Origin, &'a str), State>,
     /// Functions whose bodies have been checked, or are being checked now.
-    functions: HashMap<(Source, &'a str), State>,
+    functions: HashMap<(Origin, &'a str), State>,
     /// What each finished item read, to explain errors.
     reads: HashMap<Item<'a>, BTreeSet<Item<'a>>>,
     /// What the item being evaluated has read so far.
     reading: BTreeSet<Item<'a>>,
     depth: usize,
     work: usize,
-    errors: Vec<Diagnostic>,
+    errors: Vec<Mistake>,
 }
 
-fn stop<T>(source: Source, pos: Pos, message: impl Into<String>) -> Eval<T> {
-    Err(Stop::Error(source.error(Error::new(pos, message))))
+fn stop<T>(origin: Origin, pos: Pos, message: impl Into<String>) -> Eval<T> {
+    Err(Stop::Error(origin.at(pos).mistake(message)))
 }
 
 impl<'a, 't> Evaluator<'a, 't> {
     fn run(&mut self) {
-        let (source, defs) = if self.checking {
-            (Source::Template, self.template)
+        let origins = if self.checking {
+            vec![Origin::Template]
         } else {
-            (Source::Config, self.config)
+            (0..self.units.len()).map(Origin::Config).collect()
         };
-        // Errors are recorded as they are found, so the results are not needed.
-        for function in defs.functions.values() {
-            let _ = self.check_function(source, function);
-        }
-        for local in defs.locals.values() {
-            let _ = self.local(source, local);
+        for origin in origins {
+            let defs = self.definitions(origin);
+            // Errors are recorded as they are found, so the results are not needed.
+            for function in defs.functions.values() {
+                let _ = self.check_function(origin, function);
+            }
+            for local in defs.locals.values() {
+                let _ = self.local(origin, local);
+            }
         }
         for id in 0..self.tree.nodes.len() {
             if self.fields[id].is_none() {
@@ -170,13 +183,13 @@ impl<'a, 't> Evaluator<'a, 't> {
     }
 
     /// Counts the size of a new value against the limit.
-    fn spend(&mut self, size: usize, source: Source, pos: Pos) -> Eval<()> {
+    fn spend(&mut self, size: usize, origin: Origin, pos: Pos) -> Eval<()> {
         if self.work > MAX_WORK {
             return Err(Stop::Reported);
         }
         self.work = self.work.saturating_add(size);
         if self.work > MAX_WORK {
-            return stop(source, pos, "expressions need too much memory or time");
+            return stop(origin, pos, "expressions need too much memory or time");
         }
         Ok(())
     }
@@ -190,11 +203,11 @@ impl<'a, 't> Evaluator<'a, 't> {
         else {
             return;
         };
-        let Some((source, expr)) = value else {
+        let Some((origin, expr)) = value else {
             return;
         };
         self.fields[id] = Some(State::Active);
-        let scope = Scope::outside_function(*source, Some(id));
+        let scope = Scope::outside_function(*origin, Some(id));
         let state = self.run_item(Item::Field(id), |this| {
             this.typed(expr, *ty, Target::Field(id), scope)
                 .and_then(|value| {
@@ -208,7 +221,7 @@ impl<'a, 't> Evaluator<'a, 't> {
                         let (min, max) = (show(min), show(max));
                         let message =
                             format!("`{path}`: {value} is outside the range {min}..{max}");
-                        return stop(*source, expr.pos, message);
+                        return stop(*origin, expr.pos, message);
                     }
                     Ok(value)
                 })
@@ -228,7 +241,7 @@ impl<'a, 't> Evaluator<'a, 't> {
             Err(Stop::Reported) => State::Failed,
             Err(Stop::Error(mut error)) => {
                 // The template is valid by itself, so the config's values broke it.
-                if error.source == Source::Template && !self.checking {
+                if error.origin == Origin::Template && !self.checking {
                     error.notes = self.causes(item);
                 }
                 self.errors.push(error);
@@ -239,7 +252,7 @@ impl<'a, 't> Evaluator<'a, 't> {
 
     /// Finds the values set by the config that an item depends on. Does not look
     /// past them to the values that they were calculated from.
-    fn causes(&self, item: Item<'a>) -> Vec<Error> {
+    fn causes(&self, item: Item<'a>) -> Vec<(Origin, Error)> {
         let mut notes = Vec::new();
         let mut seen = BTreeSet::from([item]);
         let mut queue = vec![item];
@@ -250,7 +263,7 @@ impl<'a, 't> Evaluator<'a, 't> {
                 }
                 if let Item::Field(id) = read
                     && let NodeKind::Value { ty, value, .. } = &self.tree.nodes[id].kind
-                    && let Some((Source::Config, expr)) = value
+                    && let Some((origin @ Origin::Config(_), expr)) = value
                 {
                     let path = self.tree.show(id);
                     let message = match &self.fields[id] {
@@ -260,61 +273,61 @@ impl<'a, 't> Evaluator<'a, 't> {
                         },
                         _ => format!("`{path}` is set here"),
                     };
-                    notes.push(Error::new(expr.pos, message));
+                    notes.push((*origin, Error::new(expr.pos, message)));
                 } else {
                     queue.push(read);
                 }
             }
         }
-        notes.sort_by_key(|note| note.pos);
+        notes.sort_by_key(|(origin, note)| (*origin, note.pos));
         notes
     }
 
-    fn local(&mut self, source: Source, local: &'a Local) -> State {
+    fn local(&mut self, origin: Origin, local: &'a Local) -> State {
         let name = local.name.name.as_str();
-        if let Some(state) = self.locals.get(&(source, name)) {
+        if let Some(state) = self.locals.get(&(origin, name)) {
             return state.clone();
         }
-        self.locals.insert((source, name), State::Active);
-        let scope = Scope::outside_function(source, None);
-        let state = self.run_item(Item::Local(source, name), |this| {
+        self.locals.insert((origin, name), State::Active);
+        let scope = Scope::outside_function(origin, None);
+        let state = self.run_item(Item::Local(origin, name), |this| {
             this.typed(&local.value, local.ty, Target::Local(name), scope)
         });
-        self.locals.insert((source, name), state.clone());
+        self.locals.insert((origin, name), state.clone());
         state
     }
 
     /// Checks a function's body once, with unknown arguments. Bodies have no
     /// branches, so this also finds every recursive call.
-    fn check_function(&mut self, source: Source, function: &'a Function) -> State {
+    fn check_function(&mut self, origin: Origin, function: &'a Function) -> State {
         let name = function.name.name.as_str();
-        if let Some(state) = self.functions.get(&(source, name)) {
+        if let Some(state) = self.functions.get(&(origin, name)) {
             return state.clone();
         }
-        self.functions.insert((source, name), State::Active);
+        self.functions.insert((origin, name), State::Active);
         let params: Vec<(&str, Val)> = function
             .params
             .iter()
             .map(|param| (param.name.name.as_str(), Val::unknown(param.ty)))
             .collect();
-        let state = self.run_item(Item::Function(source, name), |this| {
-            this.run_function(source, function, params)
+        let state = self.run_item(Item::Function(origin, name), |this| {
+            this.run_function(origin, function, params)
         });
-        self.functions.insert((source, name), state.clone());
+        self.functions.insert((origin, name), state.clone());
         state
     }
 
     /// Evaluates a function's variables in order, then its result.
     fn run_function(
         &mut self,
-        source: Source,
+        origin: Origin,
         function: &'a Function,
         mut names: Vec<(&'a str, Val)>,
     ) -> Eval<Val> {
         let variables = function.variables.as_slice();
         for (i, variable) in variables.iter().enumerate() {
             let scope = Scope {
-                source,
+                origin,
                 field: None,
                 names: &names,
                 pending: &variables[i..],
@@ -324,7 +337,7 @@ impl<'a, 't> Evaluator<'a, 't> {
             names.push((name, value));
         }
         let scope = Scope {
-            source,
+            origin,
             field: None,
             names: &names,
             pending: &[],
@@ -348,7 +361,7 @@ impl<'a, 't> Evaluator<'a, 't> {
                 "{}: expected `{ty}`, found a list of objects",
                 self.name(target)
             );
-            return stop(scope.source, expr.pos, message);
+            return stop(scope.origin, expr.pos, message);
         }
         // Go through list literals here, so that errors point at the element.
         if let (true, ExprKind::List(items)) = (ty.list, &expr.kind) {
@@ -368,7 +381,7 @@ impl<'a, 't> Evaluator<'a, 't> {
         };
         converted.or_else(|message| {
             let target = self.name(target);
-            stop(scope.source, expr.pos, format!("{target}: {message}"))
+            stop(scope.origin, expr.pos, format!("{target}: {message}"))
         })
     }
 
@@ -384,13 +397,13 @@ impl<'a, 't> Evaluator<'a, 't> {
     fn eval(&mut self, expr: &'a Expr, scope: Scope<'a, '_>) -> Eval<Val> {
         if self.depth == MAX_EVAL_DEPTH {
             let message = format!("value depends on more than {MAX_EVAL_DEPTH} nested steps");
-            return stop(scope.source, expr.pos, message);
+            return stop(scope.origin, expr.pos, message);
         }
         self.depth += 1;
         let result = self.eval_kind(expr, scope);
         self.depth -= 1;
         let value = result?;
-        self.spend(value.size(), scope.source, expr.pos)?;
+        self.spend(value.size(), scope.origin, expr.pos)?;
         Ok(value)
     }
 
@@ -412,21 +425,21 @@ impl<'a, 't> Evaluator<'a, 't> {
             }
             // The parser allows these only where `typed` handles them.
             ExprKind::Objects(_) => stop(
-                scope.source,
+                scope.origin,
                 expr.pos,
                 "a list of objects cannot be part of an expression",
             ),
             ExprKind::Neg(inner) => self
                 .eval(inner, scope)?
                 .negate()
-                .or_else(|message| stop(scope.source, expr.pos, message)),
+                .or_else(|message| stop(scope.origin, expr.pos, message)),
             ExprKind::Chain(first, rest) => {
                 let mut left = self.eval(first, scope)?;
                 for (op, right) in rest {
                     let right = self.eval(right, scope)?;
-                    self.spend(left.size() + right.size(), scope.source, op.pos)?;
+                    self.spend(left.size() + right.size(), scope.origin, op.pos)?;
                     left = Val::binary(op.kind, left, right)
-                        .or_else(|message| stop(scope.source, op.pos, message))?;
+                        .or_else(|message| stop(scope.origin, op.pos, message))?;
                 }
                 Ok(left)
             }
@@ -436,7 +449,7 @@ impl<'a, 't> Evaluator<'a, 't> {
     fn current_key(&self, pos: Pos, scope: Scope) -> Eval<Val> {
         let Some(field) = scope.field else {
             let message = "`$key` has no meaning in a local or function; pass it as an argument";
-            return stop(scope.source, pos, message);
+            return stop(scope.origin, pos, message);
         };
         let mut id = field;
         while let Some(parent) = self.tree.nodes[id].parent {
@@ -453,13 +466,13 @@ impl<'a, 't> Evaluator<'a, 't> {
             id = parent;
         }
         let message = "`$key` can be used only inside a key set such as `[*]`";
-        stop(scope.source, pos, message)
+        stop(scope.origin, pos, message)
     }
 
-    fn definitions(&self, source: Source) -> &'t Definitions<'a> {
-        match source {
-            Source::Template => self.template,
-            Source::Config => self.config,
+    fn definitions(&self, origin: Origin) -> &'t Definitions<'a> {
+        match origin {
+            Origin::Template => self.template,
+            Origin::Config(unit) => self.units[unit].0,
         }
     }
 
@@ -467,22 +480,22 @@ impl<'a, 't> Evaluator<'a, 't> {
     /// fields around the one being set.
     fn reference(&mut self, keys: &'a [Key], pos: Pos, scope: Scope<'a, '_>) -> Eval<Val> {
         let name = keys[0].name.as_str();
-        let source = scope.source;
+        let origin = scope.origin;
         if scope
             .pending
             .iter()
             .any(|variable| variable.name.name == name)
         {
             let message = format!("`{name}` is used before it is defined");
-            return stop(source, pos, message);
+            return stop(origin, pos, message);
         }
         let inner = scope.names.iter().find(|(inner, _)| *inner == name);
-        let local = self.definitions(source).locals.get(name);
+        let local = self.definitions(origin).locals.get(name);
         if (inner.is_some() || local.is_some())
             && let Some(field) = keys.get(1)
         {
             return stop(
-                source,
+                origin,
                 field.pos,
                 format!("`{name}` is a value, not an object"),
             );
@@ -491,24 +504,30 @@ impl<'a, 't> Evaluator<'a, 't> {
             return Ok(value.clone());
         }
         if let Some(local) = local {
-            self.reading.insert(Item::Local(source, name));
-            return match self.local(source, local) {
+            self.reading.insert(Item::Local(origin, name));
+            return match self.local(origin, local) {
                 State::Done(value) => Ok(value),
                 State::Failed => Err(Stop::Reported),
-                State::Active => stop(source, pos, format!("`{name}` depends on itself")),
+                State::Active => stop(origin, pos, format!("`{name}` depends on itself")),
             };
         }
         let id = self.find_field(keys, pos, scope)?;
-        self.field_value(id, pos, source)
+        self.field_value(id, pos, origin)
     }
 
     fn find_field(&self, keys: &'a [Key], pos: Pos, scope: Scope) -> Eval<usize> {
         let tree = self.tree;
         let name = keys[0].name.as_str();
-        let source = scope.source;
+        let origin = scope.origin;
         let mut object = match scope.field {
             Some(field) => tree.nodes[field].parent,
-            None => Some(ROOT),
+            None => match origin {
+                Origin::Template => Some(ROOT),
+                Origin::Config(unit) => match self.units[unit].1 {
+                    None => return Err(Stop::Reported),
+                    home => home,
+                },
+            },
         };
         let mut found = None;
         while let Some(id) = object {
@@ -522,7 +541,7 @@ impl<'a, 't> Evaluator<'a, 't> {
             object = tree.nodes[id].parent;
         }
         let Some(mut id) = found else {
-            let hidden = source == Source::Config && self.template.locals.contains_key(name);
+            let hidden = origin != Origin::Template && self.template.locals.contains_key(name);
             let message = if hidden {
                 format!("`{name}` is local to the template")
             } else if keys.len() == 1 {
@@ -530,7 +549,7 @@ impl<'a, 't> Evaluator<'a, 't> {
             } else {
                 format!("unknown name `{name}`")
             };
-            return stop(source, pos, message);
+            return stop(origin, pos, message);
         };
         for key in &keys[1..] {
             let path = || tree.show(id);
@@ -538,60 +557,60 @@ impl<'a, 't> Evaluator<'a, 't> {
                 NodeKind::Broken => return Err(Stop::Reported),
                 NodeKind::Value { .. } => {
                     let message = format!("`{}` is a value, not an object", path());
-                    return stop(source, key.pos, message);
+                    return stop(origin, key.pos, message);
                 }
-                NodeKind::List { .. } => return self.list_in_expression(id, key.pos, source),
+                NodeKind::List { .. } => return self.list_in_expression(id, key.pos, origin),
                 NodeKind::Object { .. } => {}
             }
             let Some(child) = tree.child(id, &key.name) else {
                 let message = format!("`{}` has no field `{}`", path(), key.name);
-                return stop(source, key.pos, message);
+                return stop(origin, key.pos, message);
             };
-            if tree.nodes[child].optional && source == Source::Template {
+            if tree.nodes[child].optional && origin == Origin::Template {
                 let message = format!(
                     "`{}` exists only if a config adds it, so a template cannot refer to it",
                     tree.show(child)
                 );
-                return stop(source, key.pos, message);
+                return stop(origin, key.pos, message);
             }
             id = child;
         }
         Ok(id)
     }
 
-    fn list_in_expression<T>(&self, id: usize, pos: Pos, source: Source) -> Eval<T> {
+    fn list_in_expression<T>(&self, id: usize, pos: Pos, origin: Origin) -> Eval<T> {
         let message = format!(
             "`{}` is a list of objects, so an expression cannot use it",
             self.tree.show(id)
         );
-        stop(source, pos, message)
+        stop(origin, pos, message)
     }
 
-    fn field_value(&mut self, id: usize, pos: Pos, source: Source) -> Eval<Val> {
+    fn field_value(&mut self, id: usize, pos: Pos, origin: Origin) -> Eval<Val> {
         let ty = match &self.tree.nodes[id].kind {
             NodeKind::Broken => return Err(Stop::Reported),
-            NodeKind::List { .. } => return self.list_in_expression(id, pos, source),
+            NodeKind::List { .. } => return self.list_in_expression(id, pos, origin),
             NodeKind::Object { .. } => {
                 let message = format!("`{}` is an object, not a value", self.tree.show(id));
-                return stop(source, pos, message);
+                return stop(origin, pos, message);
             }
             NodeKind::Value { ty, .. } => *ty,
         };
         if self.tree.is_unset(id) {
             let path = self.tree.show(id);
-            let message = match source {
+            let message = match origin {
                 // The template must be valid for every config.
-                Source::Template => {
+                Origin::Template => {
                     format!("`{path}` is optional, so a template cannot refer to it")
                 }
-                Source::Config => format!("`{path}` is optional, and it is not set"),
+                Origin::Config(_) => format!("`{path}` is optional, and it is not set"),
             };
-            return stop(source, pos, message);
+            return stop(origin, pos, message);
         }
         self.reading.insert(Item::Field(id));
         if matches!(self.fields[id], Some(State::Active)) {
             return stop(
-                source,
+                origin,
                 pos,
                 format!("`{}` depends on itself", self.tree.show(id)),
             );
@@ -608,52 +627,81 @@ impl<'a, 't> Evaluator<'a, 't> {
         }
     }
 
-    /// Finds a function by name: the file's own, then the template's shared ones.
-    fn find_function(&self, name: &Key, source: Source) -> Eval<(Source, &'a Function)> {
-        if let Some(function) = self.definitions(source).functions.get(name.name.as_str()) {
-            return Ok((source, function));
+    /// Finds a function by name: the file's own, then the template's shared ones, then
+    /// those of the language.
+    fn find_function(&self, name: &Key, origin: Origin) -> Eval<Callee<'a>> {
+        if let Some(function) = self.definitions(origin).functions.get(name.name.as_str()) {
+            return Ok(Callee::Defined(origin, function));
         }
-        let message = match self.template.functions.get(name.name.as_str()) {
-            Some(function) if !function.local => return Ok((Source::Template, function)),
+        let shared = self.template.functions.get(name.name.as_str());
+        if let Some(function) = shared
+            && !function.local
+        {
+            return Ok(Callee::Defined(Origin::Template, function));
+        }
+        if let Some(function) = builtins::find(&name.name) {
+            return Ok(Callee::BuiltIn(function));
+        }
+        let message = match shared {
             Some(_) => format!("function `{}` is local to the template", name.name),
             None => format!("unknown function `{}`", name.name),
         };
-        stop(source, name.pos, message)
+        stop(origin, name.pos, message)
     }
 
     fn call(&mut self, name: &'a Key, args: &'a [Expr], scope: Scope<'a, '_>) -> Eval<Val> {
-        let (source, function) = self.find_function(name, scope.source)?;
-        let (expected, found) = (function.params.len(), args.len());
+        let callee = self.find_function(name, scope.origin)?;
+        let params: Vec<(&str, ValueType)> = match callee {
+            Callee::Defined(_, function) => {
+                let params = function.params.iter();
+                params.map(|p| (p.name.name.as_str(), p.ty)).collect()
+            }
+            Callee::BuiltIn(function) => function.params.to_vec(),
+        };
+        let (expected, found) = (params.len(), args.len());
         if expected != found {
             let plural = if expected == 1 { "" } else { "s" };
             let message = format!(
                 "`{}` takes {expected} argument{plural}, found {found}",
                 name.name
             );
-            return stop(scope.source, name.pos, message);
+            return stop(scope.origin, name.pos, message);
         }
-        match self.check_function(source, function) {
-            State::Done(_) => {}
-            State::Failed => return Err(Stop::Reported),
-            State::Active => {
-                let message = format!("`{}` calls itself; recursion is not allowed", name.name);
-                return stop(scope.source, name.pos, message);
+        if let Callee::Defined(origin, function) = callee {
+            match self.check_function(origin, function) {
+                State::Done(_) => {}
+                State::Failed => return Err(Stop::Reported),
+                State::Active => {
+                    let message = format!("`{}` calls itself; recursion is not allowed", name.name);
+                    return stop(scope.origin, name.pos, message);
+                }
             }
         }
-        let mut params = Vec::new();
-        for (param, arg) in function.params.iter().zip(args) {
-            let target = Target::Argument(&name.name, &param.name.name);
-            let value = self.typed(arg, param.ty, target, scope)?;
-            params.push((param.name.name.as_str(), value));
+        let mut values = Vec::new();
+        for ((param, ty), arg) in params.into_iter().zip(args) {
+            let target = Target::Argument(&name.name, param);
+            values.push((param, self.typed(arg, ty, target, scope)?));
         }
-        let result = self.run_function(source, function, params);
-        // The body itself is fine, so blame the call that gave it these values.
-        result.map_err(|stop| match stop {
-            Stop::Error(inner) => {
-                let message = format!("in `{}`: {}", name.name, inner.error.message);
-                Stop::Error(scope.source.error(Error::new(name.pos, message)))
+        // The function itself is fine, so blame the call that gave it these values.
+        let blame = |message| {
+            let message = format!("in `{}`: {message}", name.name);
+            Stop::Error(scope.origin.at(name.pos).mistake(message))
+        };
+        match callee {
+            Callee::Defined(origin, function) => {
+                let result = self.run_function(origin, function, values);
+                result.map_err(|stop| match stop {
+                    Stop::Error(inner) => blame(inner.error.message),
+                    Stop::Reported => Stop::Reported,
+                })
             }
-            Stop::Reported => Stop::Reported,
-        })
+            Callee::BuiltIn(function) => {
+                let values: Vec<Val> = values.into_iter().map(|(_, value)| value).collect();
+                if values.iter().any(|value| !value.is_known()) {
+                    return Ok(Val::unknown(function.result));
+                }
+                (function.run)(&values).map_err(blame)
+            }
+        }
     }
 }

@@ -3,7 +3,7 @@
 //!
 //! <https://microsoft.github.io/language-server-protocol/>
 
-use sealconf::{Declaration, Diagnostic, Error, Outline, Pos, Source, SuggestionKind};
+use sealconf::{ConfigFiles, Declaration, Diagnostic, Error, Outline, Pos, Source, SuggestionKind};
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap};
 use std::io::{self, BufRead, Read, Write};
@@ -452,28 +452,57 @@ impl Server {
                 return vec![diagnostic(text, Pos::START, ERROR, &message)];
             }
         };
-        match sealconf::load(template_text, text) {
+        let config = self.read_imports(document);
+        match sealconf::load_files(template_text, &config) {
             Ok(_) => Vec::new(),
             Err(errors) => errors
                 .iter()
-                .map(|error| self.config_diagnostic(uri, text, &template, template_text, error))
+                .map(|error| self.config_diagnostic(uri, &config, &template, template_text, error))
                 .collect(),
         }
+    }
+
+    /// Reads what a config imports, preferring what is open in the editor over what is
+    /// saved.
+    fn read_imports(&self, config: &Document) -> ConfigFiles {
+        let Some(path) = &config.path else {
+            return ConfigFiles::single(&config.text);
+        };
+        let path = path.canonicalize().unwrap_or_else(|_| path.clone());
+        ConfigFiles::read(path, &config.text, |path| {
+            let (path, bytes) = sealconf::read_import(path)?;
+            let is_open = |document: &&Document| document.path.as_ref() == Some(&path);
+            let open = self.documents.values().find(is_open);
+            let bytes = open.map_or(bytes, |document| document.text.clone().into_bytes());
+            Ok((path, bytes))
+        })
     }
 
     fn config_diagnostic(
         &self,
         uri: &str,
-        text: &str,
+        config: &ConfigFiles,
         template: &Template,
         template_text: &str,
         found: &Diagnostic,
     ) -> Value {
+        let text = &config.files()[0].text;
+        let name = |file: usize| file_name(&config.files()[file].path);
         let error = &found.error;
+        // Where this file led to the mistake. For a mistake in an imported file, the
+        // last note is the import that leads to it.
+        let mut notes = found.notes.iter().filter(|note| note.file == 0);
+        let here = match found.source {
+            Source::Template => notes.next(),
+            Source::Config(_) => notes.next_back(),
+        };
+        let here = here.map_or(Pos::START, |note| note.error.pos);
         let mut related = Vec::new();
         let mut places = Vec::new();
         let (pos, mut message) = match found.source {
-            Source::Config => (error.pos, error.message.clone()),
+            Source::Config(0) => (error.pos, error.message.clone()),
+            // A mistake in an imported file: show it where this file imports it.
+            Source::Config(file) => (here, format!("{}:{error}", name(file))),
             // A mistake in the template: show it where the config caused it.
             Source::Template => {
                 related.push(json!({
@@ -483,17 +512,24 @@ impl Server {
                     },
                     "message": error.message,
                 }));
-                let pos = found.notes.first().map_or(Pos::START, |note| note.pos);
                 let message = format!("{}:{}: {}", template.name, error.pos, error.message);
-                (pos, message)
+                (here, message)
             }
         };
         for note in &found.notes {
+            let (uri, text, place) = match note.file {
+                0 => (uri.to_string(), text, String::new()),
+                file => {
+                    let imported = &config.files()[file];
+                    let place = format!("{}:", name(file));
+                    (path_to_uri(&imported.path), &imported.text, place)
+                }
+            };
             related.push(json!({
-                "location": { "uri": uri, "range": range(text, note.pos) },
-                "message": note.message,
+                "location": { "uri": uri, "range": range(text, note.error.pos) },
+                "message": note.error.message,
             }));
-            places.push(format!("\nnote: {note}"));
+            places.push(format!("\nnote: {place}{}", note.error));
         }
         if !self.related {
             message += &places.concat();

@@ -1,0 +1,2 @@
+obj a { u8 x; }
+a = import("./a.slcf");

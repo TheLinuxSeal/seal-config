@@ -370,3 +370,32 @@ fn follows_the_protocol() {
     drop(editor.input);
     assert!(!editor.server.wait().unwrap().success());
 }
+
+#[test]
+fn mistakes_in_imported_files() {
+    let files = [
+        ("game.slcft", "u8 a; u8 b = a * 2; u8 c = 0;"),
+        ("part.slcf", "\na = 300;"),
+    ];
+    let mut editor = Editor::start("imports", &files, json!({}));
+    // Shown at the import, because that file may not be open.
+    editor.open("game.slcf", "c = 1;\nimport(\"./part.slcf\");");
+    assert_eq!(
+        editor.mistakes("game.slcf"),
+        [
+            "1:0-6 part.slcf:2:5: `a`: 300 does not fit in `u8` (0 to 255)
+note: 2:1: imported here"
+        ]
+    );
+    fs::write(editor.folder.join("part.slcf"), "a = 200;").unwrap();
+    editor.change("game.slcf", "\nimport(\"./part.slcf\");");
+    assert_eq!(
+        editor.mistakes("game.slcf"),
+        [
+            "1:0-6 game.slcft:1:14: `b`: 400 does not fit in `u8` (0 to 255)
+note: part.slcf:1:5: `a` is set to 200 here
+note: 2:1: imported here"
+        ]
+    );
+    editor.stop();
+}

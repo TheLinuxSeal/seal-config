@@ -1,6 +1,6 @@
 mod lsp;
 
-use sealconf::{Diagnostic, Error, Format, Node, Source};
+use sealconf::{ConfigFiles, Diagnostic, Error, Format, Node, Source};
 use std::ffi::OsString;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -141,29 +141,57 @@ fn check_template(template: &Path) -> Outcome {
 struct Loaded {
     root: Node,
     template: String,
-    config: String,
+    config: ConfigFiles,
 }
 
 fn load(template_file: &Path, config_file: &Path) -> Result<Loaded, Vec<String>> {
     let (template, config) = (read(template_file)?, read(config_file)?);
+    // Imports are relative to the real file. Something like a pipe has no real path.
+    let real = config_file
+        .canonicalize()
+        .unwrap_or_else(|_| config_file.to_path_buf());
+    let config = ConfigFiles::read(real, &config, sealconf::read_import);
+    let name = |file| show_file(&config, file, config_file);
     let show = |diagnostic: &Diagnostic| {
         let file = match diagnostic.source {
-            Source::Template => template_file,
-            Source::Config => config_file,
+            Source::Template => template_file.to_path_buf(),
+            Source::Config(file) => name(file),
         };
         let mut text = format!("{}:{}", file.display(), diagnostic.error);
         for note in &diagnostic.notes {
-            text += &format!("\n  note: {}:{note}", config_file.display());
+            text += &format!("\n  note: {}:{}", name(note.file).display(), note.error);
         }
         text
     };
-    let root = sealconf::load(&template, &config)
+    let root = sealconf::load_files(&template, &config)
         .map_err(|errors| errors.iter().map(show).collect::<Vec<_>>())?;
     Ok(Loaded {
         root,
         template,
         config,
     })
+}
+
+/// The path to show for a file of a config. Files in the config's folder are shown
+/// relative to it, in the way that the user wrote it.
+fn show_file(config: &ConfigFiles, file: usize, config_file: &Path) -> PathBuf {
+    let files = config.files();
+    if file == 0 {
+        return config_file.to_path_buf();
+    }
+    let path = &files[file].path;
+    let inside = files[0]
+        .path
+        .parent()
+        .and_then(|folder| path.strip_prefix(folder).ok());
+    match inside {
+        Some(inside) => config_file.with_file_name("").join(inside),
+        // Windows adds a prefix to real paths, which means nothing to most people.
+        None => match path.to_str().and_then(|path| path.strip_prefix(r"\\?\")) {
+            Some(path) if cfg!(windows) && !path.starts_with("UNC") => path.into(),
+            _ => path.clone(),
+        },
+    }
 }
 
 fn build(template: &Path, config: &Path, format: Option<Format>, output: Option<&Path>) -> Outcome {

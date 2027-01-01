@@ -1,4 +1,5 @@
 use crate::ast::*;
+use crate::builtins::IMPORT;
 use crate::lexer::{Tok, Token, is_ident, lex};
 use crate::{Error, Pos, Result};
 use std::collections::HashSet;
@@ -8,7 +9,7 @@ use std::collections::HashSet;
 pub const MAX_NESTING: usize = 128;
 
 pub fn parse_template(src: &str) -> Result<Vec<TemplateStmt>> {
-    let mut parser = Parser::new(src)?;
+    let mut parser = Parser::new(src, true)?;
     let mut stmts = Vec::new();
     while !parser.at(&Tok::Eof) {
         stmts.push(parser.template_stmt(true)?);
@@ -17,7 +18,7 @@ pub fn parse_template(src: &str) -> Result<Vec<TemplateStmt>> {
 }
 
 pub fn parse_config(src: &str) -> Result<Vec<ConfigStmt>> {
-    let mut parser = Parser::new(src)?;
+    let mut parser = Parser::new(src, false)?;
     let mut stmts = Vec::new();
     while !parser.at(&Tok::Eof) {
         stmts.push(parser.config_stmt(true)?);
@@ -26,7 +27,7 @@ pub fn parse_config(src: &str) -> Result<Vec<ConfigStmt>> {
 }
 
 /// One step of the path to a field.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Part<'a> {
     /// Empty for any key without rules of its own; see `tree`.
     Key(&'a str),
@@ -99,14 +100,16 @@ struct Parser {
     /// Index of the current token; never moves past the final `Eof`.
     index: usize,
     depth: usize,
+    is_template: bool,
 }
 
 impl Parser {
-    fn new(src: &str) -> Result<Self> {
+    fn new(src: &str, is_template: bool) -> Result<Self> {
         Ok(Parser {
             tokens: lex(src)?,
             index: 0,
             depth: 0,
+            is_template,
         })
     }
 
@@ -131,6 +134,10 @@ impl Parser {
 
     fn at_word(&self, word: &str) -> bool {
         matches!(self.tok(), Tok::Ident(name) if name == word)
+    }
+
+    fn at_import(&self) -> bool {
+        self.at_word(IMPORT) && self.next() == Some(&Tok::LParen)
     }
 
     fn advance(&mut self) {
@@ -339,7 +346,9 @@ impl Parser {
 
     fn template_stmt(&mut self, top_level: bool) -> Result<TemplateStmt> {
         let pos = self.pos();
-        let kind = if self.at_word("local") {
+        let kind = if self.at_import() {
+            return Err(self.misplaced_import());
+        } else if self.at_word("local") {
             match self.local(top_level)? {
                 Definition::Local(local) => TemplateStmtKind::Local(local),
                 Definition::Function(function) => TemplateStmtKind::Function(function),
@@ -498,6 +507,10 @@ impl Parser {
     /// Parses a function after its return type.
     fn function(&mut self, ty: ValueType, local: bool) -> Result<Function> {
         let name = self.name()?;
+        if name.name == IMPORT {
+            let message = "`import` is built in, so a function cannot have that name";
+            return Err(Error::new(name.pos, message));
+        }
         let params = self.list(Tok::RParen, |p| {
             let Some(ty) = p.value_type()? else {
                 return p.unexpected("a parameter type");
@@ -604,13 +617,20 @@ impl Parser {
 
     /// Parses the value of an assignment: an expression or a list of objects.
     fn value(&mut self) -> Result<Expr> {
-        if !self.at(&Tok::LBracket) || self.next() != Some(&Tok::LBrace) {
+        let pos = self.pos();
+        let after = |count: usize| self.tokens.get(self.index + count).map(|t| &t.tok);
+        let import = matches!(after(1), Some(Tok::Ident(name)) if name == IMPORT)
+            && after(2) == Some(&Tok::LParen);
+        if !self.at(&Tok::LBracket) || !(import || after(1) == Some(&Tok::LBrace)) {
             return self.expr();
         }
-        let pos = self.pos();
         let items = self.separated(Tok::RBracket, true, |p| {
             let pos = p.pos();
-            let body = p.braces(|p| p.config_stmt(false))?;
+            let body = if p.at_import() {
+                vec![p.import()?]
+            } else {
+                p.braces(|p| p.config_stmt(false))?
+            };
             Ok(ObjectItem { body, pos })
         })?;
         let kind = ExprKind::Objects(items);
@@ -675,6 +695,7 @@ impl Parser {
             Tok::CurrentKey => ExprKind::CurrentKey,
             Tok::Ident(name) if name == "true" => ExprKind::Bool(true),
             Tok::Ident(name) if name == "false" => ExprKind::Bool(false),
+            Tok::Ident(_) if self.at_import() => return Err(self.misplaced_import()),
             Tok::Ident(_) if self.next() == Some(&Tok::LParen) => {
                 let name = self.key()?;
                 let kind = ExprKind::Call(name, self.list(Tok::RParen, Self::expr)?);
@@ -718,6 +739,11 @@ impl Parser {
                 Definition::Function(function) => ConfigStmt::Function(function),
             });
         }
+        if self.at_import() {
+            let import = self.import()?;
+            self.end()?;
+            return Ok(import);
+        }
         if let Tok::Ident(name) = self.tok() {
             let declares = matches!(
                 self.next(),
@@ -740,8 +766,52 @@ impl Parser {
         if !self.eat(&Tok::Eq) {
             return self.unexpected("`=`, `{` or `.`");
         }
+        if self.at_import() {
+            let body = vec![self.import()?];
+            self.end()?;
+            return Ok(ConfigStmt::Block { path, body });
+        }
         let value = self.value()?;
         self.end()?;
         Ok(ConfigStmt::Assign { path, value })
+    }
+
+    /// Parses `import("./path")`.
+    fn import(&mut self) -> Result<ConfigStmt> {
+        if self.is_template {
+            return Err(self.misplaced_import());
+        }
+        let pos = self.pos();
+        self.advance();
+        self.advance();
+        let Tok::Str(path) = self.tok() else {
+            return self.unexpected("the path of a file in quotes");
+        };
+        let path = path.clone();
+        let mistake = if path.contains('\\') {
+            Some("paths in imports use `/` on every system, not `\\`")
+        } else if !path.starts_with("./") && !path.starts_with("../") {
+            Some("the path must start with `./` or `../`, and is relative to this file")
+        } else {
+            None
+        };
+        if let Some(message) = mistake {
+            return Err(Error::new(self.pos(), message));
+        }
+        self.advance();
+        if !self.eat(&Tok::RParen) {
+            return self.unexpected("`)`; the path must be plain text in quotes");
+        }
+        Ok(ConfigStmt::Import(Import { path, pos }))
+    }
+
+    /// The error for an import where there cannot be one.
+    fn misplaced_import(&self) -> Error {
+        let message = if self.is_template {
+            "a template cannot import files"
+        } else {
+            "`import` gives a block, so it cannot be part of an expression"
+        };
+        Error::new(self.pos(), message)
     }
 }

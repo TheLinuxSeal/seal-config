@@ -1,7 +1,7 @@
 //! Writes compiled files.
 
-use crate::Node;
 use crate::parser::show_key;
+use crate::{ConfigFiles, Node};
 use sha2::{Digest, Sha256};
 use std::fmt::Write;
 
@@ -9,11 +9,13 @@ use std::fmt::Write;
 pub const FORMAT_VERSION: u32 = 1;
 
 /// Writes a compiled file: a header line, then the body.
-pub fn to_compiled(root: &Node, template: &str, config: &str) -> String {
+pub fn to_compiled(root: &Node, template: &str, config: &ConfigFiles) -> String {
     let mut out = format!("//sealconf {FORMAT_VERSION} ");
     let mut hash = Sha256::new();
     hash.update(Sha256::digest(template));
-    hash.update(Sha256::digest(config));
+    for file in config.files() {
+        hash.update(Sha256::digest(&file.text));
+    }
     for byte in hash.finalize() {
         // Writing to a string cannot fail.
         let _ = write!(out, "{byte:02x}");

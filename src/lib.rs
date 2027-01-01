@@ -2,10 +2,12 @@
 
 mod assist;
 pub mod ast;
+mod builtins;
 mod config;
 mod error;
 mod eval;
 mod export;
+mod files;
 mod lexer;
 mod outline;
 mod output;
@@ -17,8 +19,9 @@ mod types;
 pub use assist::{
     Declaration, Description, Suggestion, SuggestionKind, declarations, describe, suggest,
 };
-pub use error::{Diagnostic, Error, Pos, Result, Source};
+pub use error::{Diagnostic, Error, Note, Pos, Result, Source};
 pub use export::{Export, Format, export};
+pub use files::{ConfigFile, ConfigFiles, Imported, MAX_IMPORT_DEPTH, read_import};
 pub use outline::Outline;
 pub use output::{FORMAT_VERSION, to_compiled};
 pub use parser::{MAX_NESTING, parse_config, parse_template};
@@ -42,15 +45,23 @@ pub fn decode(bytes: &[u8]) -> Result<&str> {
     })
 }
 
-/// Parses, checks and evaluates a template and a config.
+/// Parses, checks and evaluates a template and a config without imports.
 pub fn load(template: &str, config: &str) -> std::result::Result<Node, Vec<Diagnostic>> {
-    let template = parse_template(template).map_err(|e| vec![Source::Template.error(e)])?;
-    let config = parse_config(config).map_err(|e| vec![Source::Config.error(e)])?;
-    resolve(&template, &config)
+    load_files(template, &ConfigFiles::single(config))
 }
 
-/// Compiles a template and a config into the text of a compiled file.
+/// Parses, checks and evaluates a template and a config with everything it imports.
+pub fn load_files(
+    template: &str,
+    config: &ConfigFiles,
+) -> std::result::Result<Node, Vec<Diagnostic>> {
+    let template = parse_template(template).map_err(|e| vec![Source::Template.error(e)])?;
+    resolve(&template, config)
+}
+
+/// Compiles a template and a config without imports into the text of a compiled file.
 pub fn compile(template: &str, config: &str) -> std::result::Result<String, Vec<Diagnostic>> {
-    let root = load(template, config)?;
-    Ok(output::to_compiled(&root, template, config))
+    let config = ConfigFiles::single(config);
+    let root = load_files(template, &config)?;
+    Ok(output::to_compiled(&root, template, &config))
 }

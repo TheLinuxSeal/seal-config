@@ -586,7 +586,8 @@ key        = IDENT | STRING ;
 
 ## 12. Proposed: built-in functions and imports
 
-Not implemented yet. Once it is, this moves into the sections above.
+The compiler supports this. Editors and the NixOS module do not yet; once they do, this
+moves into the sections above.
 
 ### 12.1 Built-in functions
 
@@ -645,14 +646,15 @@ cannot use it. A block in braces cannot be a statement of its own.
 files without evaluating anything.
 
 - It starts with `./` or `../`, and is relative to the folder of the file that contains
-  the import. Absolute paths are an error.
+  the import. If that file was reached through a symbolic link, this is the folder that
+  it is really in. Absolute paths are an error.
 - It uses `/` on every system; `\` is an error.
 - It must lead to a regular file, which is read as a config.
 
 **Merging.** The statements of the imported file act as if they were written in a block
 in place of the import. The usual rules follow from that:
 
-- Setting a field that is also set elsewhere is an error, which names both places. An
+- Setting a field that is also set elsewhere is an error, which names both files. An
   import never overrides anything, and the order of imports does not matter.
 - Objects merge. Lists do not: a list can be set in only one file.
 - Required fields are checked after all files are merged.
@@ -690,8 +692,11 @@ home-manager/bob.slcf:2:23: `"home-manager".users.bob.programs.git.enable`: expe
 stays as it is. The NixOS module, which gives such strings a meaning, resolves them from
 the folder of the file that sets the option.
 
-**The compiled file** contains the merged result and does not mention the files.
-Its format and the readers do not change.
+**The compiled file** contains the merged result and does not mention the files. Its
+format and the readers do not change. The hash in its header (section 8.1) also covers
+the imported files: `SHA-256(SHA-256(template) || SHA-256(config) || SHA-256(file) ...)`,
+with each file once, in the order in which they are first reached by following every
+import as soon as it appears. It is the same as before for a config without imports.
 
 **Programs that use the compiler as a library** decide how files are read. If a program
 does not allow it, every import is an error. This matters for programs that compile

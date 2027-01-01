@@ -159,7 +159,7 @@ pub struct Op {
     pub pos: Pos,
 }
 
-/// One `{ ... }` in a list of objects.
+/// One `{ ... }` or import in a list of objects.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ObjectItem {
     pub body: Vec<ConfigStmt>,
@@ -241,6 +241,22 @@ pub enum TemplateStmtKind {
 pub enum ConfigStmt {
     Local(Local),
     Function(Function),
-    Assign { path: Path, value: Expr },
-    Block { path: Path, body: Vec<ConfigStmt> },
+    Assign {
+        path: Path,
+        value: Expr,
+    },
+    Block {
+        path: Path,
+        body: Vec<ConfigStmt>,
+    },
+    /// Adds to the block around it. `a = import("./b.slcf");` is parsed as a block
+    /// that contains only this.
+    Import(Import),
+}
+
+/// `import("./b.slcf")`
+#[derive(Debug, Clone, PartialEq)]
+pub struct Import {
+    pub path: String,
+    pub pos: Pos,
 }
