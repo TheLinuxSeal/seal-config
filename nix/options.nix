@@ -474,24 +474,24 @@ let
     documented:
     lib.optionalString documented ''
       // The folder of a package, for a path to something in it:
-      // `packagePath("hello") + "/bin/hello"`.
+      // `nixPackagePath("hello") + "/bin/hello"`.
     ''
     + ''
-      string packagePath(string name) { return "\u{1}package:" + name + "\u{1}"; }
+      string nixPackagePath(string name) { return "\u{1}package:" + name + "\u{1}"; }
     ''
     + lib.optionalString documented ''
       // The path of a template with the options of this system, for editors.
     ''
     + ''
-      string nixosTemplate() { return "\u{1}template\u{1}"; }
+      string nixTemplate() { return "\u{1}template\u{1}"; }
     ''
     + lib.optionalString documented ''
       // Copies a file or a folder to the Nix store, and gives the path of the copy:
-      // `filePath("./backup.sh")`. Starts with `./` or `../`, and is relative to this file.
+      // `nixFilePath("./backup.sh")`. Starts with `./` or `../`, and is relative to this file.
       // Every user of the computer can read the copy, so do not use it for secrets.
     ''
     + ''
-      string filePath(string path) { return "\u{1}file:" + path + "\u{1}"; }
+      string nixFilePath(string path) { return "\u{1}file:" + path + "\u{1}"; }
     ''
     + lib.optionalString documented ''
       // The text in a file: `readFile("./motd.txt")`. Starts with `./` or `../`, and is
@@ -511,7 +511,7 @@ let
       pkgs,
       # The paths of the config and the files that it imports.
       files,
-      # What `nixosTemplate()` stands for.
+      # What `nixTemplate()` stands for.
       editorTemplate ? throw "there is no template for editors",
       # Applied to the value of every option, after the file that sets it.
       define ? _: value: value,
@@ -539,7 +539,7 @@ let
         lib.attrByPath (lib.splitString "." name)
           (throw "`${lib.showOption path}`: there is no package `${name}`${message}")
           pkgs;
-      # Finds a file for `filePath` or `readFile`, relative to the file that sets the value.
+      # Finds a file for `nixFilePath` or `readFile`, relative to the file that sets the value.
       find =
         from: path: function: name:
         let
@@ -579,7 +579,7 @@ let
                 throw "`${lib.showOption path}`: `${name}` is not a package"
             else if lib.hasPrefix "file:" part then
               let
-                found = find (file origin) path "filePath" (argument "file:");
+                found = find (file origin) path "nixFilePath" (argument "file:");
               in
               "${builtins.path {
                 path = found;
@@ -596,14 +596,14 @@ let
                 builtins.readFile found
             else
               changed;
-          changed = throw "`${lib.showOption path}`: the results of `packagePath`, `nixosTemplate`, `filePath` and `readFile` can only be joined to other text";
+          changed = throw "`${lib.showOption path}`: the results of `nixPackagePath`, `nixTemplate`, `nixFilePath` and `readFile` can only be joined to other text";
         in
         if lib.isString value then
           if lib.length parts > 1 then
             lib.concatStrings (lib.imap0 replace parts)
           else
             lib.warnIf (lib.hasInfix "\${pkgs." value)
-              "seal-config: `${lib.showOption path}` contains `\${pkgs.`, which stays text; use `packagePath(\"name\")` for the path of a package"
+              "seal-config: `${lib.showOption path}` contains `\${pkgs.`, which stays text; use `nixPackagePath(\"name\")` for the path of a package"
               value
         else if lib.isList value then
           lib.imap0 (i: fill path (if lib.isInt origin then origin else lib.elemAt origin.items i)) value
@@ -620,7 +620,7 @@ let
         else
           package path name (
             if lib.hasInfix "\${" name then
-              "; `\${...}` is Nix code, which Seal Config cannot run, but `packagePath(\"name\")` gives the path of a package"
+              "; `\${...}` is Nix code, which Seal Config cannot run, but `nixPackagePath(\"name\")` gives the path of a package"
             else
               "; a file's path must start with `/`, `./` or `../`"
           );

@@ -50,7 +50,7 @@ environment.systemPackages = ["sealconf"];
         command = ["sealconf", "lsp"];
         highlightingModeRegex = "^Seal Config$";
         url = "https://github.com/TheLinuxSeal/seal-config";
-        initializationOptions.template = nixosTemplate();
+        initializationOptions.template = nixTemplate();
     }
 }
 ```

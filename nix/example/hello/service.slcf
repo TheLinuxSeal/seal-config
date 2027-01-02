@@ -1,5 +1,5 @@
 serviceConfig = {
-    ExecStart = [packagePath("hello") + "/bin/hello --greeting=Hi"];
-    Environment = "TEMPLATE=" + nixosTemplate();
+    ExecStart = [nixPackagePath("hello") + "/bin/hello --greeting=Hi"];
+    Environment = "TEMPLATE=" + nixTemplate();
 }
-restartTriggers = [filePath("./my notes.txt"), filePath("../people") + "/note.txt"];
+restartTriggers = [nixFilePath("./my notes.txt"), nixFilePath("../people") + "/note.txt"];

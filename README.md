@@ -226,9 +226,9 @@ in the usual way, and any module can add files to `seal-config.src`.
 - **Settings that NixOS does not declare** work too, such as most `settings` and the
   profiles of NetworkManager. Only NixOS checks their values, and a typo in a name can go
   unnoticed. Text in them stays text: it does not become a package or a file.
-- **Paths inside a package** use a function: `packagePath("git") + "/bin/git"`. It works
+- **Paths inside a package** use a function: `nixPackagePath("git") + "/bin/git"`. It works
   in any text. Nix code such as `"${pkgs.git}/bin/git"` does not.
-- **Your own files** have two functions, which also work in any text: `filePath("./run.sh")`
+- **Your own files** have two functions, which also work in any text: `nixFilePath("./run.sh")`
   copies a file or a folder to the Nix store and gives the path of the copy, and
   `readFile("./motd.txt")` gives the text in a file. Paths are relative to the file that
   sets the option, and Git has to know these files too. Do not use them for passwords:
@@ -263,7 +263,7 @@ nix build .#nixosConfigurations.laptop.config.system.build.sealTemplate -o syste
 ```
 
 This file is only for the editor, so add it to `.gitignore`. If the settings of your editor
-are in Seal Config too, `nixosTemplate()` gives the path of a template that is always up to
+are in Seal Config too, `nixTemplate()` gives the path of a template that is always up to
 date; see [Kate on NixOS](editors/README.md#kate-on-nixos).
 
 #### Home Manager

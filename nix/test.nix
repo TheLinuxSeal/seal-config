@@ -109,9 +109,9 @@ let
 
   expected = {
     template = ''
-      string packagePath(string name) { return "\u{1}package:" + name + "\u{1}"; }
-      string nixosTemplate() { return "\u{1}template\u{1}"; }
-      string filePath(string path) { return "\u{1}file:" + path + "\u{1}"; }
+      string nixPackagePath(string name) { return "\u{1}package:" + name + "\u{1}"; }
+      string nixTemplate() { return "\u{1}template\u{1}"; }
+      string nixFilePath(string path) { return "\u{1}file:" + path + "\u{1}"; }
       string readFile(string path) { return "\u{1}text:" + path + "\u{1}"; }
       obj anything {
         any [**];
