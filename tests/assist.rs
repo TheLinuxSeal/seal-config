@@ -1,8 +1,8 @@
 //! Suggestions and descriptions. In these files, `|` marks the cursor.
 
 use sealconf::{
-    ConfigFiles, Mount, Outline, Pos, declarations, describe, import_paths, suggest,
-    unfinished_import,
+    ConfigFiles, Mount, Outline, Pos, SuggestionKind, declarations, describe, import_paths,
+    suggest, suggest_string, unfinished_import,
 };
 
 const TEMPLATE: &str = r#"
@@ -384,6 +384,99 @@ fn knows_optional_fields() {
     assert_eq!(names("string[]? video.|", true), "scale size");
 }
 
+const CHOICES: &str = "
+    string quality = \"medium\" in [\"low\", \"medium\", \"very high\"];
+    u32 rate in [44100, 48000];
+    string[] outputs each in [\"screen\", \"fi\\\"le\"];
+    string free;
+    obj[]? items { string kind in [\"a\", \"b\"]; }
+";
+
+#[test]
+fn suggests_allowed_values() {
+    let outline = Outline::new(CHOICES).unwrap();
+    let values = |marked: &str, is_template: bool| {
+        let (text, pos) = split(marked);
+        let found = suggest(&text, pos, is_template, Some(&outline), &Mount::default());
+        let found = found
+            .into_iter()
+            .filter(|s| s.kind == SuggestionKind::Value);
+        let found: Vec<String> = found.map(|s| s.text + &s.detail).collect();
+        found.join(" ")
+    };
+    let all = r#""low" "medium"default "very high""#;
+    assert_eq!(values("quality = |", false), all);
+    assert_eq!(values("quality = |;", true), all);
+    assert_eq!(values("rate = |", false), "44100 48000");
+    assert_eq!(values("outputs = [|", false), r#""screen" "fi\"le""#);
+    assert_eq!(
+        values("outputs = [lower(\"A\"), |]", false),
+        r#""screen" "fi\"le""#
+    );
+    assert_eq!(values("items = [{ kind = |", false), r#""a" "b""#);
+    for nothing in [
+        "quality = \"lo\" + |",
+        "quality = lower(|",
+        "quality = [|",
+        "outputs = |",
+        "outputs = [\"a\" + |",
+        "outputs = [join([\"a\", |",
+        "free = |",
+    ] {
+        assert_eq!(values(nothing, false), "", "{nothing}");
+    }
+
+    let inside = |marked: &str| {
+        let (text, pos) = split(marked);
+        let (typed, found) = suggest_string(&text, pos, &outline, &Mount::default())?;
+        let found: Vec<String> = found.into_iter().map(|s| s.text).collect();
+        Some(format!("{typed}: {}", found.join(", ")))
+    };
+    let some = |text: &str| Some(text.to_string());
+    assert_eq!(inside("quality = \"|\";"), some(": low, medium, very high"));
+    assert_eq!(
+        inside("quality = \"very h|"),
+        some("very h: low, medium, very high")
+    );
+    assert_eq!(
+        inside("outputs = [\"screen\", \"f|\"];"),
+        some("f: screen, fi\\\"le")
+    );
+    assert_eq!(inside("items = [{ kind = \"|\"; }];"), some(": a, b"));
+    for nothing in [
+        "free = \"|",
+        "// quality = \"|",
+        "// \"\nquality = |",
+        "quality = \"low\"|",
+        "quality = \"a\" + \"|",
+        "outputs = \"|",
+        "\"|",
+        "rate = \"|",
+    ] {
+        assert_eq!(inside(nothing), None, "{nothing}");
+    }
+}
+
+#[test]
+fn describes_allowed_values() {
+    let long: Vec<String> = (0..100).map(|n| n.to_string()).collect();
+    let template = format!("{CHOICES} u8 long in [{}];", long.join(", "));
+    let outline = Outline::new(&template).unwrap();
+    let code = |name: &str| {
+        let found = describe(name, Pos::START, false, Some(&outline), &Mount::default());
+        found.unwrap().code
+    };
+    assert_eq!(
+        code("quality"),
+        r#"string quality = "medium" in ["low", "medium", "very high"]"#
+    );
+    assert_eq!(
+        code("outputs"),
+        r#"string[] outputs each in ["screen", "fi\"le"]"#
+    );
+    assert!(code("long").ends_with(", 28, 29 and 70 more]"));
+}
+
 #[test]
 fn knows_lists_of_objects() {
     let template = "
@@ -564,7 +657,8 @@ fn survives_every_position() {
                   local u8[] f(u8 x, u8[] y) { u8 z = [1, x]; return z.a.b; } } { ( [ a.. in 1..2 \"";
     let outline = Outline::new(TEMPLATE).unwrap();
     let open = Outline::new(OPEN).unwrap();
-    for text in [TEMPLATE, config, OPEN] {
+    let choices = Outline::new(CHOICES).unwrap();
+    for text in [TEMPLATE, config, OPEN, CHOICES] {
         for start in text.char_indices().map(|(index, _)| index).step_by(3) {
             let text = &text[start..];
             for (line, content) in text.split('\n').enumerate().take(2) {
@@ -573,6 +667,9 @@ fn survives_every_position() {
                         line: line + 1,
                         col,
                     };
+                    for outline in [&outline, &choices] {
+                        suggest_string(text, pos, outline, &Mount::default());
+                    }
                     for is_template in [false, true] {
                         for outline in [None, Some(&outline), Some(&open)] {
                             suggest(text, pos, is_template, outline, &Mount::default());

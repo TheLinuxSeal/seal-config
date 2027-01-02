@@ -12,7 +12,6 @@ use crate::rules::Definitions;
 use crate::tree::{NodeKind, ROOT, Tree};
 use crate::types::{Val, convert_number};
 use crate::{Error, Pos};
-use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashMap};
 
 /// How deeply expressions, references and calls may lead into each other. Must
@@ -198,7 +197,7 @@ impl<'a, 't> Evaluator<'a, 't> {
 
     fn field(&mut self, id: usize) {
         let NodeKind::Value {
-            ty, range, value, ..
+            ty, limit, value, ..
         } = &self.tree.nodes[id].kind
         else {
             return;
@@ -211,17 +210,15 @@ impl<'a, 't> Evaluator<'a, 't> {
         let state = self.run_item(Item::Field(id), |this| {
             this.typed(expr, *ty, Target::Field(id), scope)
                 .and_then(|value| {
-                    if let Some((min, max)) = range
-                        && (value.compare(min) == Some(Ordering::Less)
-                            || value.compare(max) == Some(Ordering::Greater))
+                    if let Some(limit) = limit
+                        && let Err((index, message)) = limit.check(&value)
                     {
-                        let show =
-                            |value: &Val| value.data(*ty).map_or(String::new(), |d| d.to_string());
-                        let (path, value) = (this.tree.show(id), show(&value));
-                        let (min, max) = (show(min), show(max));
-                        let message =
-                            format!("`{path}`: {value} is outside the range {min}..{max}");
-                        return stop(*origin, expr.pos, message);
+                        let pos = match &expr.kind {
+                            ExprKind::List(items) => items.get(index).map_or(expr.pos, |i| i.pos),
+                            _ => expr.pos,
+                        };
+                        let message = format!("`{}`: {message}", this.tree.show(id));
+                        return stop(*origin, pos, message);
                     }
                     Ok(value)
                 })

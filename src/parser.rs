@@ -543,8 +543,8 @@ impl Parser {
             };
             return Err(Error::new(self.pos(), message));
         }
-        if self.at(&Tok::Eq) || self.at_word("in") {
-            let message = "undeclared fields cannot have a default or a range";
+        if self.at(&Tok::Eq) || self.at_limit() {
+            let message = "undeclared fields cannot have a default, a range or allowed values";
             return Err(Error::new(self.pos(), message));
         }
         self.end()?;
@@ -692,8 +692,8 @@ impl Parser {
             let (path, rest) = (Some(path), Rest { ty, deep });
             return Ok(TemplateStmtKind::Rest { path, rest });
         }
-        if ty.is_any() && (self.at(&Tok::Eq) || self.at_word("in")) {
-            let message = "a field of type `any` cannot have a default or a range";
+        if ty.is_any() && (self.at(&Tok::Eq) || self.at_limit()) {
+            let message = "a field of type `any` cannot have a default, a range or allowed values";
             return Err(Error::new(self.pos(), message));
         }
         if optional && self.at(&Tok::Eq) {
@@ -706,17 +706,9 @@ impl Parser {
         } else {
             None
         };
-        let range = if self.at_word("in") {
-            self.advance();
-            let pos = self.pos();
-            let min = self.signed_number()?;
-            if !self.eat(&Tok::DotDot) {
-                return self.unexpected("`..`");
-            }
-            let max = self.signed_number()?;
-            Some(Range { min, max, pos })
-        } else {
-            None
+        let limit = match self.at_limit() {
+            true => Some(self.limit()?),
+            false => None,
         };
         self.end()?;
         Ok(TemplateStmtKind::Field {
@@ -724,8 +716,60 @@ impl Parser {
             optional,
             path,
             default,
-            range,
+            limit,
         })
+    }
+
+    /// Whether `in` or `each in` starts here. `each` is not reserved, but no name can
+    /// follow a path or an expression.
+    fn at_limit(&self) -> bool {
+        self.at_word("in")
+            || self.at_word("each") && matches!(self.next(), Some(Tok::Ident(name)) if name == "in")
+    }
+
+    fn limit(&mut self) -> Result<Limit> {
+        let each = self.at_word("each");
+        if each {
+            self.advance();
+        }
+        self.advance();
+        let pos = self.pos();
+        let allowed = if self.eat(&Tok::LBracket) {
+            Allowed::Values(self.allowed_values()?)
+        } else {
+            let min = self.signed_number()?;
+            if !self.eat(&Tok::DotDot) {
+                return self.unexpected("`..`");
+            }
+            Allowed::Range(min, self.signed_number()?)
+        };
+        Ok(Limit { each, allowed, pos })
+    }
+
+    fn allowed_values(&mut self) -> Result<Vec<(Literal, Pos)>> {
+        let mut values = Vec::new();
+        loop {
+            let pos = self.pos();
+            let value = match self.tok() {
+                Tok::Str(text) => {
+                    let text = text.clone();
+                    self.advance();
+                    Literal::String(text)
+                }
+                Tok::Int(_) | Tok::Float { .. } | Tok::Minus => {
+                    Literal::Number(self.signed_number()?)
+                }
+                _ => return self.unexpected("a number or a string"),
+            };
+            values.push((value, pos));
+            let more = self.eat(&Tok::Comma);
+            if self.eat(&Tok::RBracket) {
+                return Ok(values);
+            }
+            if !more {
+                return self.unexpected("`,` or `]`");
+            }
+        }
     }
 
     // Expressions

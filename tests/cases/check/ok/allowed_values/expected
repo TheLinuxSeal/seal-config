@@ -1,0 +1,1 @@
+quality="high";rate=48000;theme="dark";outputs=["file","screen","file"];none=[];levels=[1,2];steps=[1,-1,1];scales=[0.5];modes{a="a";b="a"}each=2;copy=[2]

@@ -561,6 +561,30 @@ fn checks_an_imported_file_in_every_config() {
 }
 
 #[test]
+fn allowed_values_in_quotes() {
+    let template = "string a in [\"low\", \"x-high\"]; u8[] b each in [1, 2];";
+    let files = [("main.slcft", template)];
+    let mut editor = Editor::start("values", &files, json!({}));
+    let mut complete = |text: &str, character: u32| {
+        editor.open("main.slcf", text);
+        editor.mistakes("main.slcf");
+        let params = at(&editor, "main.slcf", 0, character);
+        editor.request("textDocument/completion", params)["result"].clone()
+    };
+    let found = complete("a = \"x-h\";", 8);
+    let range = json!({
+        "start": { "line": 0, "character": 5 },
+        "end": { "line": 0, "character": 8 },
+    });
+    assert_eq!(found.as_array().unwrap().len(), 2);
+    assert_eq!(found[1]["textEdit"]["range"], range);
+    assert_eq!(found[1]["textEdit"]["newText"], "x-high");
+    assert_eq!(complete("a = ", 4)[1]["insertText"], "\"x-high\"");
+    assert_eq!(complete("b = [", 5)[0]["insertText"], "1");
+    editor.stop();
+}
+
+#[test]
 fn paths_in_imports() {
     let files = [
         ("main.slcft", "u8 x = 0;"),

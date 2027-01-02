@@ -2,7 +2,7 @@
 
 use crate::Pos;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Scalar {
     U8,
     U16,
@@ -62,7 +62,7 @@ impl Scalar {
 }
 
 /// A type other than `obj`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ValueType {
     pub scalar: Scalar,
     pub list: bool,
@@ -145,12 +145,36 @@ impl std::fmt::Display for Rest {
     }
 }
 
-/// An inclusive range.
+/// What a field accepts besides its type: `in 0..3` or `each in ["a", "b"]`.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Range {
-    pub min: Number,
-    pub max: Number,
+pub struct Limit {
+    /// Whether it is about the items of a list.
+    pub each: bool,
+    pub allowed: Allowed,
     pub pos: Pos,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Allowed {
+    /// The lowest and the highest allowed number.
+    Range(Number, Number),
+    Values(Vec<(Literal, Pos)>),
+}
+
+impl Allowed {
+    /// For messages.
+    pub fn describe(&self) -> &'static str {
+        match self {
+            Allowed::Range(..) => "a range",
+            Allowed::Values(_) => "a list of allowed values",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Literal {
+    Number(Number),
+    String(String),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -243,7 +267,7 @@ pub enum TemplateStmtKind {
         optional: bool,
         path: Path,
         default: Option<Expr>,
-        range: Option<Range>,
+        limit: Option<Limit>,
     },
     /// `obj a.b = { ... }`; the body is empty for `obj a.b;`
     Object {

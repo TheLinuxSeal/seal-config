@@ -9,6 +9,7 @@ mod eval;
 mod export;
 mod files;
 mod lexer;
+mod limit;
 mod outline;
 mod output;
 mod parser;
@@ -18,7 +19,7 @@ mod types;
 
 pub use assist::{
     Declaration, Description, ImportPath, Mount, Suggestion, SuggestionKind, declarations,
-    describe, import_paths, suggest, unfinished_import,
+    describe, import_paths, suggest, suggest_string, unfinished_import,
 };
 pub use error::{Diagnostic, Error, Note, Pos, Result, Source};
 pub use export::{Export, Format, export};

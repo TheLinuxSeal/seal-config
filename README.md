@@ -25,7 +25,13 @@ profiles.large.graphics_level = 2;
 ```
 
 `[small, large, *]` means that `small` and `large` always exist, and that users can
-add profiles of their own.
+add profiles of their own. `in 0..3` limits a number. A field can also have a list of
+allowed values, and `each in` checks every item of a list:
+
+```
+string quality = "medium" in ["low", "medium", "high"];
+string[] outputs = ["screen"] each in ["screen", "file"];
+```
 
 The config, `game.slcf`:
 

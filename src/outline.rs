@@ -3,9 +3,11 @@
 use crate::assist::{Definition, definitions};
 use crate::ast::{ExprKind, Rest, ValueType};
 use crate::lexer::{Tok, Token, comments, lex};
+use crate::limit::Limit;
 use crate::parser::parse_template;
 use crate::tree::{NodeKind, ROOT, Tree, template_tree};
 use crate::{Pos, Result};
+use std::rc::Rc;
 
 /// The fields and shared functions of a template.
 #[derive(Debug)]
@@ -47,7 +49,7 @@ pub(crate) enum ShapeKind {
         optional: bool,
         /// As written in the template. `None` for a required or optional field.
         default: Option<String>,
-        range: Option<String>,
+        limit: Option<Rc<Limit>>,
     },
 }
 
@@ -81,15 +83,13 @@ fn shape(tree: &Tree, id: usize, source: &Source) -> Shape {
         NodeKind::Value {
             ty,
             optional,
-            range,
+            limit,
             value,
         } => ShapeKind::Value {
             ty: *ty,
             optional: *optional,
             default: value.map(|(_, expr)| source.expression(expr.pos)),
-            range: range
-                .as_ref()
-                .and_then(|(min, max)| Some(format!("{}..{}", min.data(*ty)?, max.data(*ty)?))),
+            limit: limit.clone(),
         },
         NodeKind::List {
             optional,
@@ -228,11 +228,27 @@ fn block_comment_lines(comment: &str) -> Vec<&str> {
 
 /// The tokens up to the end of a value.
 pub(crate) fn until_value_end(tokens: &[Token]) -> &[Token] {
-    let ends = |token: &Token| match &token.tok {
+    let is_word = |index: usize, word: &str| matches!(tokens.get(index).map(|token| &token.tok), Some(Tok::Ident(name)) if name == word);
+    // `each` can also be a name, but only after an operator or at the start.
+    let after_value = |index: usize| {
+        index > 0
+            && matches!(
+                tokens[index - 1].tok,
+                Tok::Ident(_)
+                    | Tok::Str(_)
+                    | Tok::Int(_)
+                    | Tok::Float { .. }
+                    | Tok::CurrentKey
+                    | Tok::RParen
+                    | Tok::RBracket
+            )
+    };
+    let ends = |index: &usize| match &tokens[*index].tok {
         Tok::Semi | Tok::LBrace | Tok::RBrace | Tok::Eof => true,
-        Tok::Ident(name) => name == "in",
+        Tok::Ident(name) if name == "in" => true,
+        Tok::Ident(name) => name == "each" && after_value(*index) && is_word(index + 1, "in"),
         _ => false,
     };
-    let end = tokens.iter().position(ends).unwrap_or(tokens.len());
+    let end = (0..tokens.len()).find(ends).unwrap_or(tokens.len());
     &tokens[..end]
 }

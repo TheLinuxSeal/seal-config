@@ -6,16 +6,17 @@
 //! for all the rest. Those are all the ways rules can combine, so a template
 //! that passes is valid for any config. The second pass applies the config.
 
-use crate::ast::*;
+use crate::ast::{self, *};
 use crate::config::{Children, ConfigKind, ConfigNode, Merging, Scopes, Unit};
 use crate::error::{Origin, Place};
 use crate::eval::evaluate;
+use crate::limit::Limit;
 use crate::parser::{Part, show_key, show_path};
 use crate::rules::{Definitions, Rule, RuleKind, Step, collect};
-use crate::types::{Data, Val, convert_number};
+use crate::types::{Data, Val};
 use crate::{ConfigFiles, Diagnostic, Error, Fields, MAX_FIELDS, Pos, Result, Source};
-use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 /// The final result: every field with its value, in output order.
 #[derive(Debug, Clone, PartialEq)]
@@ -65,7 +66,7 @@ pub enum NodeKind<'a> {
         ty: ValueType,
         /// Whether it may be left without a value.
         optional: bool,
-        range: Option<(Val, Val)>,
+        limit: Option<Rc<Limit>>,
         /// The config's value, or else the most specific default. `None` for an
         /// optional field that is not set, and for a required field when checking a
         /// template alone.
@@ -365,6 +366,7 @@ fn build<'a>(
         path: Vec::new(),
         tree: Tree::default(),
         merging,
+        limits: HashMap::new(),
     };
     let context = Context {
         place: Origin::Template.at(Pos::START),
@@ -416,6 +418,8 @@ struct Builder<'a, 'e> {
     path: Vec<Part<'a>>,
     tree: Tree<'a>,
     merging: &'e mut Merging<'a>,
+    /// By position in the template.
+    limits: HashMap<(Pos, ValueType), Rc<Limit>>,
 }
 
 impl<'a> Builder<'a, '_> {
@@ -624,7 +628,7 @@ impl<'a> Builder<'a, '_> {
         id: usize,
         ty: ValueType,
         optional: bool,
-        range: Option<(Val, Val)>,
+        limit: Option<Rc<Limit>>,
         value: Option<(Origin, &'a Expr)>,
     ) -> Result<NodeKind<'a>> {
         if let Some((origin, expr)) = value
@@ -646,7 +650,7 @@ impl<'a> Builder<'a, '_> {
         Ok(NodeKind::Value {
             ty,
             optional,
-            range,
+            limit,
             value,
         })
     }
@@ -966,14 +970,14 @@ impl<'a> Builder<'a, '_> {
         context: Context,
     ) -> Result<NodeKind<'a>> {
         let mut declared: Option<(ValueType, bool, Pos)> = None;
-        let mut range: Option<&Range> = None;
+        let mut limit: Option<&ast::Limit> = None;
         let mut defaults = Vec::new();
         for active in rules {
             let RuleKind::Value {
                 ty: rule_ty,
                 optional,
                 default,
-                range: rule_range,
+                limit: rule_limit,
             } = active.rule.kind
             else {
                 continue;
@@ -991,12 +995,13 @@ impl<'a> Builder<'a, '_> {
                     None => declared = Some((new, optional, active.rule.pos)),
                 }
             }
-            if let Some(new) = rule_range {
-                if let Some(old) = range {
-                    let message = format!("`{}` already has a range at {}", self.show(), old.pos);
+            if let Some(new) = rule_limit {
+                if let Some(old) = limit {
+                    let (path, what) = (self.show(), old.allowed.describe());
+                    let message = format!("`{path}` already has {what} at {}", old.pos);
                     return Err(Error::new(new.pos, message));
                 }
-                range = Some(new);
+                limit = Some(new);
             }
             if let Some(default) = default {
                 defaults.push((active, default));
@@ -1010,7 +1015,7 @@ impl<'a> Builder<'a, '_> {
                 format!("`{}` is not declared", self.show()),
             ));
         };
-        let range = range.map(|range| self.range(range, ty)).transpose()?;
+        let limit = limit.map(|limit| self.limit(limit, ty)).transpose()?;
         let default = self.most_specific(&defaults)?;
         if let Some((active, _)) = defaults.first()
             && ty.is_any()
@@ -1035,24 +1040,17 @@ impl<'a> Builder<'a, '_> {
             }
             None => default.map(|expr| (Origin::Template, expr)),
         };
-        self.set(id, ty, optional, range, value)
+        self.set(id, ty, optional, limit, value)
     }
 
-    fn range(&self, range: &Range, ty: ValueType) -> Result<(Val, Val)> {
-        if ty.list || matches!(ty.scalar, Scalar::Bool | Scalar::String | Scalar::Any) {
-            let message = format!("`{}` is a `{ty}`, which cannot have a range", self.show());
-            return Err(Error::new(range.pos, message));
+    /// Every limit is converted only once, since many keys can share a long list.
+    fn limit(&mut self, limit: &ast::Limit, ty: ValueType) -> Result<Rc<Limit>> {
+        if let Some(found) = self.limits.get(&(limit.pos, ty)) {
+            return Ok(found.clone());
         }
-        let bound = |number| {
-            convert_number(number, ty.scalar)
-                .map_err(|message| Error::new(range.pos, format!("invalid range: {message}")))
-        };
-        let (min, max) = (bound(range.min)?, bound(range.max)?);
-        if min.compare(&max) == Some(Ordering::Greater) {
-            let message = "range is empty: its minimum is above its maximum";
-            return Err(Error::new(range.pos, message));
-        }
-        Ok((min, max))
+        let found = Rc::new(Limit::new(limit, ty, &self.show())?);
+        self.limits.insert((limit.pos, ty), found.clone());
+        Ok(found)
     }
 
     fn most_specific(&self, defaults: &[(&Active, &'a Expr)]) -> Result<Option<&'a Expr>> {

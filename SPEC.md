@@ -131,6 +131,7 @@ u32 max_mem_mb;                  // required: no default
 string? nickname;                // optional: left out if nothing sets it
 u8 graphics_level = 0;           // has a default
 u8 graphics_level = 0 in 0..3;   // with a constraint
+string theme = "dark" in ["light", "dark"];  // only these values
 graphics_level = 1;              // sets the default of a declared field
 ```
 
@@ -143,8 +144,18 @@ graphics_level = 1;              // sets the default of a declared field
   locals, parameters and functions cannot be optional.
 - An assignment without a type must refer to a field declared somewhere in the
   template.
-- `in A..B` limits a numeric field to an inclusive range of number literals. It
-  applies to the final value. A field may have at most one constraint.
+- `in A..B` limits a numeric field to an inclusive range of number literals.
+- `in [A, B, C]` limits a string or integer field to some allowed values. They are
+  literals, and each must fit the field's type. At least one is needed, and the same one
+  twice is an error. The list can end with a comma. Strings must match exactly,
+  including upper and lower case.
+- `each in` does the same for every item of a list, as in
+  `string[] outputs = ["screen"] each in ["screen", "file"];` or
+  `u8[] levels each in 0..3;`. The items can repeat and have any order, and the list can
+  be empty. `in` without `each` is an error for a list, and `each in` for anything else.
+- `each` is not a reserved word. It has this meaning only before `in`, and after the name
+  or the default of a field.
+- These constraints apply to the final value. A field may have at most one.
 - Objects on a path are created implicitly, so `u8 video.fps;` also declares the
   object `video`.
 
@@ -394,7 +405,7 @@ string labels.[**];           // any depth, but every value is a string
 
 - The items of a list can be plain values of different types. They can also all be blocks,
   which then accept any field at any depth.
-- A field of this type cannot have a default or a range. Locals, parameters and functions
+- A field of this type cannot have a default or a constraint. Locals, parameters and functions
   cannot have this type.
 - An expression in a template cannot refer to such a field, because its type is not known.
 
@@ -408,7 +419,7 @@ one layer, because `T settings.[*];` declares a collection.
 - Declared fields come first: they keep their types and rules, and a field that is
   declared as a value cannot become a block.
 - Neither statement creates anything. Such fields exist only if the config sets them, so
-  the type cannot have a `?`. They cannot have a default or a range.
+  the type cannot have a `?`. They cannot have a default or a constraint.
 - An object can have one of these statements. Repeating the same one is allowed. A
   collection cannot have one, but the objects in it can.
 - `**` stands alone in its brackets, and only in a declaration.
@@ -606,7 +617,7 @@ settings.rules = [{ allow = true; }, { path = "/"; }];
 5. Expand template selectors and choose each field's default by specificity.
 6. Check that every required field has a value, and leave out optional fields without one.
 7. Evaluate the values of the config and the remaining defaults, detecting cycles.
-8. Check the range and constraint of every value.
+8. Check the constraint of every value.
 9. Write the compiled file.
 
 A template can also be checked alone. References to fields then have a known type
@@ -617,7 +628,8 @@ Because nested key lists multiply, a template or config that expands to more tha
 
 Any error means no output is written. The compiler reports every mistake it finds
 in the config, but may stop at the first one in the template. Errors should give the file, line, column
-and full field path. When a missing field belongs to a key added by the config,
+and full field path. For a value that is not allowed, the message should list the allowed
+values, and suggest one that is very similar. When a missing field belongs to a key added by the config,
 the message should say that the key is new, since it may be a typo:
 
 ```
@@ -741,7 +753,7 @@ adding a format never affects the language.
 | **TOML** | Within each table, plain values are written before subtables, so the order of fields can change. A list of objects is an array of tables, `[[addresses]]`; an empty one is `addresses = []`. An integer above the `i64` maximum is an error. |
 | **Nix** | One attribute set. `${` is escaped in strings. Negative numbers in lists are parenthesised. The `i64` minimum and `-0.0` have no literal, so they are written as small calculations. An integer above the `i64` maximum, a NUL character, or a float too close to zero for Nix to read is an error. |
 
-Range constraints and exact integer types are not carried into exports.
+Constraints and exact integer types are not carried into exports.
 
 ## 10. Grammar
 
@@ -755,8 +767,8 @@ function   = vtype IDENT "(" [ param { "," param } ] ")"
 param      = vtype IDENT ;
 t_stmt     = "obj" t_path END
            | "obj" t_path t_block
-           | vtype t_path [ "=" expr ] [ "in" range ] END
-           | vtype "?" t_path [ "in" range ] END
+           | vtype t_path [ "=" expr ] [ constraint ] END
+           | vtype "?" t_path [ constraint ] END
            | "any" [ "?" ] t_path END
            | ftype "[" ( "*" | "**" ) "]" END
            | ftype t_path "." "[" "**" "]" END
@@ -778,7 +790,10 @@ primary    = NUMBER | STRING | "true" | "false" | "$key" | ref | call
            | "(" expr ")" | "[" [ expr { "," expr } [ "," ] ] "]" ;
 ref        = IDENT { "." key } ;
 call       = IDENT "(" [ expr { "," expr } ] ")" ;
+constraint = [ "each" ] "in" ( range | allowed ) ;
 range      = number ".." number ;
+allowed    = "[" literal { "," literal } [ "," ] "]" ;
+literal    = number | STRING ;
 
 config     = { local | c_stmt } ;
 c_stmt     = c_path "=" ( expr | objects | import ) END
@@ -810,7 +825,8 @@ server picks the first of these that applies:
    in the folders around it instead.
 3. Otherwise, the `template` setting applies, or only the syntax is checked.
 
-Suggestions and descriptions use the first place that imports the file. Go to
+Editors suggest the allowed values of a field, also inside quotes that have been typed
+already. Suggestions and descriptions use the first place that imports the file. Go to
 Definition on the path of an import opens the file, and a change to an imported file
 checks the configs that import it again. In the other direction, a mistake in an imported
 file is also shown at the import.
@@ -821,6 +837,10 @@ file is also shown at the import.
   key. Named captures could expose the others.
 - **Shared shapes.** A shape used in two places must be written twice. Named
   types could solve this.
+- **Named lists of allowed values**, such as `enum Quality { low, medium, high }`, for using
+  the same values in several fields.
+- **Lists of complete lists**, as in `in [["screen"], ["screen", "file"]]`, which would
+  allow only these two.
 - **Schema export.** A template could also be exported as JSON Schema, giving
   other tools its types, required fields and ranges.
 - **Binary format.** The compiled body could become binary without affecting
@@ -840,73 +860,9 @@ file is also shown at the import.
   types for blocks, and rules for combining them.
 - **Optional imports**, for files that may be missing.
 
-## 13. Proposed: lists of allowed values
+## 13. Proposed: allowed values in NixOS templates
 
-Not implemented yet. Once it is, this moves into the sections above.
-
-### 13.1 Declaring them
-
-After `in`, a field can have a list of allowed values instead of a range:
-
-```
-string quality = "medium" in ["low", "medium", "high"];
-u32 sample_rate = 48000 in [44100, 48000, 96000];
-string? theme in ["light", "dark"];
-```
-
-For a list, `each in` checks every item. It also works with ranges:
-
-```
-string[] outputs = ["screen"] each in ["screen", "file", "network"];
-u8[] levels = [1, 2] each in 0..3;
-```
-
-- `in` always checks the whole value, and `each in` the items of a list. Using one where
-  the other is needed is an error that suggests it.
-- Allowed values work for strings and integers, and for lists of them. The items of a list
-  can repeat and have any order, and the list can be empty.
-- `each` is not a reserved word. It has this meaning only after the name or the default of
-  a field, where no other name can be.
-- Floats cannot have one, because calculated floats are rarely exactly equal. Bools do not
-  need one.
-- The allowed values are literals, not expressions, so that editors and other tools can
-  show them without evaluating anything. Each must fit the field's type. At least one is
-  needed, the same one twice is an error, and the list can end with a comma.
-- Strings must match exactly, including upper and lower case.
-- A field has at most one constraint: a range or a list of allowed values.
-- As with ranges, undeclared fields and fields of type `any` cannot have one.
-
-There is no new type and no new keyword. The values are normal strings and integers, so
-`"Quality: " + quality` works, and a config still writes quotes: `quality = "high";`. A
-name without quotes is a reference to another field or a local.
-
-### 13.2 Checking
-
-The final value is checked, in the same step as ranges (section 7, step 8). It does not
-matter whether it was written directly or calculated:
-
-```
-game.slcf:1:11: `quality`: "hihg" is not one of "low", "medium", "high"
-```
-
-- If one allowed value is very similar, the message suggests it. This also finds mistakes
-  in upper and lower case.
-- A long list is cut off in the message, which then says how many more there are.
-- For a list, the message names the value that is wrong, not the whole list.
-
-### 13.3 Compiled files and exports
-
-Nothing changes: the format stays at version 1, and readers need no update. Like ranges,
-allowed values are not part of a compiled file or an export. A compiler older than this
-feature reports a syntax error in such a template.
-
-### 13.4 Editors
-
-- Inside the quotes of such a field, editors suggest the allowed values, with the default
-  marked. Where a value is expected, the suggestions include the quotes.
-- The description of the field shows them, like it shows a range today.
-
-### 13.5 NixOS
+Not implemented yet. The language part is in section 5.1.
 
 - An option that accepts one of several strings or integers, or a list of them, gets its
   allowed values in the template. A typo is then found by the editor and the compiler,
@@ -918,25 +874,3 @@ feature reports a syntax error in such a template.
   field can still be set in a Nix module.
 - Some options have hundreds of allowed values. If they make the template of a system
   noticeably slower to read, options with very long lists keep the type `string`.
-
-### 13.6 Grammar
-
-```ebnf
-t_stmt     = ...
-           | vtype t_path [ "=" expr ] [ constraint ] END
-           | vtype "?" t_path [ constraint ] END ;
-constraint = [ "each" ] "in" allowed ;
-allowed    = range | "[" literal { "," literal } [ "," ] "]" ;
-literal    = number | STRING ;
-```
-
-### 13.7 Left out
-
-- **Named lists**, such as `enum Quality { low, medium, high }`, for using the same values
-  in several fields. They belong with named types (see "Shared shapes" in section 12), and
-  could be added later without changing anything here.
-- **Lists of complete lists**, as in `in [["screen"], ["screen", "file"]]`, which would
-  allow only these two. This could be added later with the same meaning of `in`.
-- **Mixing values and ranges**, as in `in [0, 5..9]`.
-- **Different fields for different values**, such as a `path` that is only required if
-  `kind` is `"file"`.

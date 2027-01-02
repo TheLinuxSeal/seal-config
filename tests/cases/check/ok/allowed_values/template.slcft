@@ -1,0 +1,13 @@
+string quality = "medium" in ["low", "medium", "high"];
+u32 rate = 48000 in [44100, 48000];
+string? theme in ["light", "dark",];
+string? unset in ["a"];
+string[] outputs = ["screen"] each in ["screen", "file", "network"];
+string[] none = [] each in ["a"];
+u8[] levels = [1, 2] each in 0..3;
+i8[]? steps each in [-1, 1];
+f32[] scales = [0.5] each in 0..1;
+string modes.[a, *] = $key in ["a", "b"];
+// A name that is also part of the syntax.
+u8 each in 1..2;
+u8[] copy = [each] each in [1, 2];

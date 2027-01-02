@@ -9,8 +9,9 @@ use crate::ast::{ConfigStmt, ExprKind, Rest, Scalar, Segment as AstSegment};
 use crate::builtins::{self, IMPORT};
 use crate::files::ConfigFiles;
 use crate::lexer::{Tok, Token, lex};
+use crate::limit::Choice;
 use crate::outline::{Outline, Shape, ShapeKind, Source, until_value_end};
-use crate::parser::{is_reserved, show_key};
+use crate::parser::{is_reserved, quote, show_key};
 use std::collections::HashSet;
 
 /// The most nodes to compare when a path has key lists.
@@ -38,6 +39,8 @@ pub enum SuggestionKind {
     Variable,
     Function,
     Keyword,
+    /// One of the allowed values of a field.
+    Value,
 }
 
 /// What the name at a position means.
@@ -176,15 +179,61 @@ pub fn import_paths(text: &str) -> Vec<ImportPath> {
     found.collect()
 }
 
-/// What has been typed of the path of an `import`, if the position is in one.
-pub fn unfinished_import(text: &str, pos: Pos) -> Option<&str> {
+/// If the position is in a string, returns the tokens before it and what has been typed
+/// of it. Ignores strings with escapes.
+fn unfinished_string(text: &str, pos: Pos) -> Option<(Vec<Token>, &str)> {
     let before = &text[..Source::new(text, &[]).offset(pos)];
     let quote = before.rfind('"')?;
     let typed = &before[quote + 1..];
-    let tokens = lex(&before[..quote]).ok()?;
-    let in_import = matches!(tokens.as_slice(), [.., import, paren, _]
+    if typed.contains(['\n', '\\']) {
+        return None;
+    }
+    let mut tokens = lex(&format!("{before}\"")).ok()?;
+    // The end of the file, and the string. A quote in a comment does not start one.
+    tokens.pop();
+    let string = tokens.pop()?;
+    let start = Source::new(text, &[]).offset(string.pos);
+    (start == quote).then_some((tokens, typed))
+}
+
+/// What has been typed of the path of an `import`, if the position is in one.
+pub fn unfinished_import(text: &str, pos: Pos) -> Option<&str> {
+    let (tokens, typed) = unfinished_string(text, pos)?;
+    let in_import = matches!(tokens.as_slice(), [.., import, paren]
         if is_word(import, IMPORT) && paren.tok == Tok::LParen);
-    (in_import && !typed.contains(['\n', '\\'])).then_some(typed)
+    in_import.then_some(typed)
+}
+
+/// Suggests what to write in a string, if the position is in one that must have one of
+/// some allowed values. Also returns what has been typed of it. The suggestions have no
+/// quotes around them.
+pub fn suggest_string<'t>(
+    text: &'t str,
+    pos: Pos,
+    outline: &Outline,
+    mount: &Mount,
+) -> Option<(&'t str, Vec<Suggestion>)> {
+    let (tokens, typed) = unfinished_string(text, pos)?;
+    let all = lex_valid_part(text);
+    let Place::Value {
+        field,
+        in_field: true,
+        slot,
+        ..
+    } = place(&Source::new(text, &all), &tokens, mount)?
+    else {
+        return None;
+    };
+    let fields = find(&outline.root, &field);
+    let mut out = Suggestions::default();
+    for (choice, detail) in fields.first()?.choices(slot) {
+        if let Choice::String(value) = choice {
+            let quoted = quote(value);
+            let text = quoted[1..quoted.len() - 1].to_string();
+            out.add(value, text, SuggestionKind::Value, detail, None);
+        }
+    }
+    (!out.list.is_empty()).then_some((typed, out.list))
 }
 
 /// One step of a path that is being written.
@@ -219,6 +268,7 @@ enum Place {
         in_field: bool,
         /// Whether the value starts with `[`.
         is_list: bool,
+        slot: Slot,
         /// The keys before this one, as in `a.b.`.
         before: Vec<String>,
         /// The parameters and variables of the function around it.
@@ -229,6 +279,16 @@ enum Place {
     Type,
     /// The start of a statement in a function.
     Body,
+}
+
+/// What can be written at a place in a value, going by what is before it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Slot {
+    Whole,
+    /// A whole item of a list.
+    Item,
+    /// Only a part of a calculation.
+    Part,
 }
 
 enum Frame {
@@ -319,6 +379,7 @@ pub fn suggest(
             field,
             in_field,
             is_list,
+            slot,
             before,
             names,
         } => {
@@ -352,6 +413,10 @@ pub fn suggest(
                     .and_then(|root| find_rest(root, &field))
                     .map(|found| found.rest.ty),
             };
+            for (choice, detail) in target.first().iter().flat_map(|node| node.choices(slot)) {
+                let text = choice.to_string();
+                out.add(&text, text.clone(), SuggestionKind::Value, detail, None);
+            }
             if ty.is_none_or(|ty| matches!(ty.scalar, Scalar::Bool | Scalar::Any)) {
                 out.keyword("true");
                 out.keyword("false");
@@ -674,6 +739,28 @@ impl Shape {
         }
     }
 
+    /// The allowed values that fit at a place in this field's value, with a remark.
+    fn choices(&self, slot: Slot) -> Vec<(&Choice, String)> {
+        let ShapeKind::Value {
+            ty,
+            default,
+            limit: Some(limit),
+            ..
+        } = &self.kind
+        else {
+            return Vec::new();
+        };
+        if slot != if ty.list { Slot::Item } else { Slot::Whole } {
+            return Vec::new();
+        }
+        let remark = |choice: &Choice| match default {
+            Some(default) if *default == choice.to_string() => "default".to_string(),
+            _ => String::new(),
+        };
+        let choices = limit.choices().iter();
+        choices.map(|choice| (choice, remark(choice))).collect()
+    }
+
     /// A field's type, as in its declaration.
     fn type_name(&self) -> String {
         let mark = if self.is_optional() { "?" } else { "" };
@@ -686,14 +773,14 @@ impl Shape {
 
     /// The part of a field's declaration after its name.
     fn rest(&self) -> String {
-        let (default, range) = match &self.kind {
+        let (default, limit) = match &self.kind {
             ShapeKind::Object { .. } => return String::new(),
             ShapeKind::List { default, .. } => (*default, &None),
-            ShapeKind::Value { default, range, .. } => (default.as_deref(), range),
+            ShapeKind::Value { default, limit, .. } => (default.as_deref(), limit),
         };
         let default = default.map(|text| format!(" = {text}"));
-        let range = range.as_ref().map(|text| format!(" in {text}"));
-        default.unwrap_or_default() + &range.unwrap_or_default()
+        let limit = limit.as_ref().map(|limit| format!(" {limit}"));
+        default.unwrap_or_default() + &limit.unwrap_or_default()
     }
 
     fn detail(&self) -> String {
@@ -1010,9 +1097,18 @@ fn value_place(
         return None;
     }
     if until_value_end(value).len() < value.len() {
-        // In the range after `in`.
+        // In the limit after `in`.
         return None;
     }
+    let is_list = value.first().is_some_and(|t| t.tok == Tok::LBracket);
+    let slot = match value {
+        [] => Slot::Whole,
+        [_] if is_list => Slot::Item,
+        [_, items @ .., last] if is_list && last.tok == Tok::Comma && is_closed(items) => {
+            Slot::Item
+        }
+        _ => Slot::Part,
+    };
     let mut before = Vec::new();
     let mut rest = value;
     while let [start @ .., key, dot] = rest
@@ -1041,10 +1137,21 @@ fn value_place(
     after_operator.then_some(Place::Value {
         field,
         in_field,
-        is_list: value.first().is_some_and(|t| t.tok == Tok::LBracket),
+        is_list,
+        slot,
         before,
         names,
     })
+}
+
+/// Whether every bracket and parenthesis that these tokens open is closed again.
+fn is_closed(tokens: &[Token]) -> bool {
+    let depth = |depth: usize, token: &Token| match token.tok {
+        Tok::LParen | Tok::LBracket => Some(depth + 1),
+        Tok::RParen | Tok::RBracket => depth.checked_sub(1),
+        _ => Some(depth),
+    };
+    tokens.iter().try_fold(0, depth) == Some(0)
 }
 
 fn is_word(token: &Token, word: &str) -> bool {

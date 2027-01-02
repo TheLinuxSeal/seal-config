@@ -39,7 +39,7 @@ pub enum RuleKind<'a> {
         ty: Option<ValueType>,
         optional: bool,
         default: Option<&'a Expr>,
-        range: Option<&'a Range>,
+        limit: Option<&'a Limit>,
     },
 }
 
@@ -135,14 +135,14 @@ impl<'a> Collector<'a> {
                     optional,
                     path,
                     default,
-                    range,
+                    limit,
                 } => {
                     let path = self.declare(prefix, path)?;
                     let kind = RuleKind::Value {
                         ty: Some(*ty),
                         optional: *optional,
                         default: default.as_ref(),
-                        range: range.as_ref(),
+                        limit: limit.as_ref(),
                     };
                     self.rules.push(Rule { path, pos, kind });
                 }
@@ -182,7 +182,7 @@ impl<'a> Collector<'a> {
                         ty: None,
                         optional: false,
                         default: Some(value),
-                        range: None,
+                        limit: None,
                     };
                     self.rules.push(Rule { path, pos, kind });
                 }

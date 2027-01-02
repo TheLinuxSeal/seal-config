@@ -1,0 +1,2 @@
+template:1:12: `a`: "cx" is not one of "ax"; did you mean "ax"?
+  note: config:1:5: `b` is set to "c" here

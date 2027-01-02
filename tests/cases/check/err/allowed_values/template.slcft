@@ -1,0 +1,7 @@
+string quality = "medium" in ["low", "medium", "high"];
+string theme in ["light", "dark"];
+u32 rate in [44100, 48000];
+string[] outputs each in ["screen", "file"];
+string[] joined each in ["screen", "file"];
+u8[] levels each in 0..3;
+string key in ["k1", "k2", "k3", "k4", "k5", "k6", "k7", "k8", "k9", "k10", "k11", "k12"];

@@ -36,6 +36,7 @@
         <DetectChar attribute="String" context="String" char="&quot;"/>
         <keyword attribute="Type" context="#stay" String="types"/>
         <RegExpr attribute="Type" context="#stay" String="\bany(?=\s*[?\[&quot;]|\s+(?!in\b)[A-Za-z_])"/>
+        <RegExpr attribute="Keyword" context="#stay" String="(?&lt;=[\w&quot;\])]\s|[&quot;\])])(?&lt;!\b[ui]8\s|\b[uif]\d\d\s|\bbool\s|\bstring\s|\bany\s|\w\[\]\s)each(?=\s+in\b)"/>
         <keyword attribute="Keyword" context="#stay" String="keywords"/>
         <keyword attribute="Constant" context="#stay" String="constants"/>
         <RegExpr attribute="Variable" context="#stay" String="\$key\b"/>

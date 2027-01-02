@@ -1,0 +1,6 @@
+config:1:11: `quality`: "hihg" is not one of "low", "medium", "high"; did you mean "high"?
+config:2:9: `theme`: "Dark" is not one of "light", "dark"; did you mean "dark"?
+config:3:8: `rate`: 48001 is not one of 44100, 48000
+config:4:22: `outputs`: "fiel" is not one of "screen", "file"; did you mean "file"?
+config:8:5: `levels`: 4 is outside the range 0..3
+config:10:7: `key`: "other" is not one of "k1", "k2", "k3", "k4", "k5", "k6", "k7", "k8", "k9", "k10" and 2 more

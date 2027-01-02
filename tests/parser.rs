@@ -190,13 +190,13 @@ fn operator_precedence() {
 
 #[test]
 fn field_parts() {
-    let stmts = parse_template("u8[] a.[b, *] = [1] in -1..2.5;").unwrap();
+    let stmts = parse_template("u8[] a.[b, *] = [1] each in -1..2.5;").unwrap();
     let TemplateStmtKind::Field {
         ty,
         optional: false,
         path,
         default,
-        range,
+        limit: Some(limit),
     } = &stmts[0].kind
     else {
         panic!("expected a field");
@@ -210,17 +210,37 @@ fn field_parts() {
     );
     assert_eq!(show_path(path), "a.[b,*]");
     assert_eq!(show_expr(default.as_ref().unwrap()), "[1]");
-    let range = range.as_ref().unwrap();
-    assert_eq!(
-        (range.min, range.max),
-        (
-            Number::Int(-1),
-            Number::Float {
-                value: 2.5,
-                single: 2.5
-            }
-        )
-    );
+    assert!(limit.each);
+    let max = Number::Float {
+        value: 2.5,
+        single: 2.5,
+    };
+    assert_eq!(limit.allowed, Allowed::Range(Number::Int(-1), max));
+}
+
+#[test]
+fn allowed_values() {
+    let limit = |text: &str| match parse_template(text).unwrap().remove(0).kind {
+        TemplateStmtKind::Field { limit, .. } => limit,
+        _ => panic!("expected a field"),
+    };
+    let found = limit("string a in [\"b\", -1,];").unwrap();
+    let Allowed::Values(values) = found.allowed else {
+        panic!("expected values");
+    };
+    let values: Vec<Literal> = values.into_iter().map(|(value, _)| value).collect();
+    let expected = [
+        Literal::String("b".into()),
+        Literal::Number(Number::Int(-1)),
+    ];
+    assert_eq!(values, expected);
+
+    // `each` is also an ordinary name.
+    assert!(!limit("u8 each in 0..3;").unwrap().each);
+    assert!(!limit("u8 a = each in 0..3;").unwrap().each);
+    assert!(limit("u8[] each each in 0..3;").unwrap().each);
+    assert!(limit("u8[] a = each each in 0..3;").unwrap().each);
+    assert_eq!(limit("u8 a = each;"), None);
 }
 
 #[test]

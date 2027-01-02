@@ -220,7 +220,7 @@ impl Server {
                             "positionEncoding": "utf-16",
                             // Editors send the whole text after every change.
                             "textDocumentSync": { "openClose": true, "change": 1 },
-                            "completionProvider": { "triggerCharacters": [".", "[", "/"] },
+                            "completionProvider": { "triggerCharacters": [".", "[", "/", "\""] },
                             "definitionProvider": true,
                             "hoverProvider": true,
                         },
@@ -440,6 +440,24 @@ impl Server {
             return self.suggest_files(&at, typed);
         }
         let outline = at.outline.as_deref();
+        if let Some(outline) = outline
+            && let Some((typed, found)) =
+                sealconf::suggest_string(at.text, at.pos, outline, &at.mount)
+        {
+            // Editors may not see a value with a space or a `-` as one word.
+            let replaced = typed_range(&at, typed);
+            let show = |(index, suggestion): (usize, sealconf::Suggestion)| {
+                json!({
+                    "label": suggestion.name,
+                    "kind": 12,
+                    "detail": suggestion.detail,
+                    "filterText": suggestion.name,
+                    "sortText": format!("{index:06}"),
+                    "textEdit": { "range": replaced, "newText": suggestion.text },
+                })
+            };
+            return Some(found.into_iter().enumerate().map(show).collect());
+        }
         let found = sealconf::suggest(at.text, at.pos, at.is_template, outline, &at.mount);
         let show = |(index, suggestion): (usize, &sealconf::Suggestion)| {
             let kind = match suggestion.kind {
@@ -447,6 +465,7 @@ impl Server {
                 SuggestionKind::Field => 5,
                 SuggestionKind::Variable => 6,
                 SuggestionKind::Object => 9,
+                SuggestionKind::Value => 12,
                 SuggestionKind::Keyword => 14,
             };
             let mut item = json!({
@@ -495,14 +514,7 @@ impl Server {
             }
         }
         found.sort();
-        let start = Pos {
-            line: at.pos.line,
-            col: at.pos.col - name.chars().count(),
-        };
-        let replaced = json!({
-            "start": range(at.text, start)["start"],
-            "end": range(at.text, at.pos)["start"],
-        });
+        let replaced = typed_range(at, name);
         let show = |(name, is_folder): (String, bool)| {
             json!({
                 "label": name,
@@ -948,6 +960,18 @@ fn range(text: &str, pos: Pos) -> Value {
     json!({
         "start": { "line": pos.line - 1, "character": first },
         "end": { "line": pos.line - 1, "character": last },
+    })
+}
+
+/// The range of what has been typed before a position, on the same line.
+fn typed_range(at: &Located, typed: &str) -> Value {
+    let start = Pos {
+        line: at.pos.line,
+        col: at.pos.col - typed.chars().count(),
+    };
+    json!({
+        "start": range(at.text, start)["start"],
+        "end": range(at.text, at.pos)["start"],
     })
 }
 

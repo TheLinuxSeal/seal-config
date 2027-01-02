@@ -1,0 +1,10 @@
+quality = "hihg";
+theme = "Dark";
+rate = 48001;
+outputs = ["screen", "fiel", "other"];
+joined = outputs;
+levels = [
+    0,
+    2 * 2,
+];
+key = "other";

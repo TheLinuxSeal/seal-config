@@ -542,6 +542,7 @@ fn damaged_cases() {
                 let causes = [
                     "does not fit",
                     "outside the range",
+                    "is not one of",
                     "depends on itself",
                     "division by zero",
                 ];

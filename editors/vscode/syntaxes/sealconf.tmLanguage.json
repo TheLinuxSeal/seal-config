@@ -10,7 +10,8 @@
         { "include": "#return" },
         { "include": "#import" },
         { "include": "#value" },
-        { "include": "#range" },
+        { "include": "#each" },
+        { "include": "#limit" },
         { "include": "#any" },
         { "include": "#keyword" },
         { "include": "#function" },
@@ -42,7 +43,7 @@
       "comment": "Everything after an `=` that does not open a block",
       "begin": "=(?!\\s*\\{)",
       "beginCaptures": { "0": { "name": "keyword.operator.assignment.sealconf" } },
-      "end": "(?=[;{}]|\\bin\\b)",
+      "end": "(?=[;{}]|\\bin\\b)|(?=(?<=[\\w\"\\])]\\s|[\"\\])])(?<!\\b[ui]8\\s|\\b[uif]\\d\\d\\s|\\bbool\\s|\\bstring\\s|\\bany\\s|\\w\\[\\]\\s)each(?=\\s+in\\b))",
       "patterns": [{ "include": "#expression" }]
     },
     "return": {
@@ -60,7 +61,12 @@
       "name": "storage.type.sealconf",
       "match": "\\bany\\b(?=\\s*(?:\\?|\\[)|\\s+(?!in\\b)[A-Za-z_]|\\s*\")"
     },
-    "range": {
+    "each": {
+      "comment": "`each` is also a name, so it is only a keyword after something else and before `in`",
+      "name": "keyword.other.each.sealconf",
+      "match": "(?<=[\\w\"\\])]\\s|[\"\\])])(?<!\\b[ui]8\\s|\\b[uif]\\d\\d\\s|\\bbool\\s|\\bstring\\s|\\bany\\s|\\w\\[\\]\\s)each(?=\\s+in\\b)"
+    },
+    "limit": {
       "begin": "\\bin\\b",
       "beginCaptures": { "0": { "name": "keyword.other.in.sealconf" } },
       "end": "(?=[;{}])",
@@ -68,6 +74,8 @@
         { "include": "#comment" },
         { "name": "keyword.operator.range.sealconf", "match": "\\.\\." },
         { "include": "#number" },
+        { "include": "#string" },
+        { "include": "#punctuation" },
         { "name": "keyword.operator.arithmetic.sealconf", "match": "-" }
       ]
     },

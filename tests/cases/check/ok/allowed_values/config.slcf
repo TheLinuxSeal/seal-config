@@ -1,0 +1,6 @@
+quality = lower("HIGH");
+theme = "da" + "rk";
+outputs = ["file", "screen", "file"];
+steps = [1, -1, 1];
+modes.b = "a";
+each = 2;
