@@ -52,16 +52,13 @@ rustPlatform.buildRustPackage (finalAttrs: {
         name ? "config.${extensions.${format}}",
         # Whether to add which file sets each value; see `sealconf --help`.
         origins ? false,
-        # Shown after the mistakes if a field is unknown.
-        unknownFieldHint ? "",
+        # Changes the messages about mistakes: a shell command that reads them.
+        explain ? "cat",
       }:
       runCommand name { nativeBuildInputs = [ finalAttrs.finalPackage ]; } ''
         if ! sealconf build ${template} ${lib.escapeShellArg (copyWithImports config)} \
           -f ${format} ${lib.optionalString origins "--origins"} -o $out 2> errors; then
-          cat errors >&2
-          if grep -q 'unknown field' errors; then
-            echo ${lib.escapeShellArg unknownFieldHint} >&2
-          fi
+          (${explain}) < errors >&2
           exit 1
         fi
         cat errors >&2
@@ -74,7 +71,7 @@ rustPlatform.buildRustPackage (finalAttrs: {
         template,
         config,
         origins ? false,
-        unknownFieldHint ? "",
+        explain ? "cat",
       }:
       import (
         finalAttrs.passthru.compile {
@@ -82,7 +79,7 @@ rustPlatform.buildRustPackage (finalAttrs: {
             template
             config
             origins
-            unknownFieldHint
+            explain
             ;
           format = "nix";
         }

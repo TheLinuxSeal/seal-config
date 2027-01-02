@@ -7,6 +7,7 @@ networking.interfaces.eth0.ipv4.addresses = [
     { address = "10.0.0.5"; prefixLength = 8; },
 ];
 services.openssh.enable = true;
+services.openssh.settings.PermitRootLogin = "no";
 environment.systemPackages = ["git", "python3Packages.requests"];
 programs.zsh.enable = true;
 users.users.sam = {

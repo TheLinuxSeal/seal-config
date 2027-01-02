@@ -128,6 +128,7 @@
             system.config.systemd.services.hello.serviceConfig.Environment
             == "TEMPLATE=${system.config.system.build.sealTemplate}";
           assert builtins.hasContext system.config.environment.etc."hello.info".source;
+          assert system.config.services.openssh.settings.PermitRootLogin == "no";
           assert environment.etc.about.text == "laptop /home/sam Nix 26.11";
           # Paths are relative to the file that they are in, also in an imported one.
           assert environment.etc.note.text == "Note: Hello from Sam\n(${system.pkgs.hello})";

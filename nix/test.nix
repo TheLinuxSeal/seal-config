@@ -24,6 +24,28 @@ let
               "b"
             ]
           );
+          modes = option (
+            types.listOf (
+              types.enum [
+                "a"
+                "say \"hi\" \\"
+              ]
+            )
+          );
+          level = option (
+            types.nullOr (
+              types.enum [
+                1
+                2
+              ]
+            )
+          );
+          # Accepts more than one of them does.
+          two-modes = option (types.either (types.enum [ "a" ]) (types.listOf (types.enum [ "b" ])));
+          mode-or-text = option (types.either (types.enum [ "a" ]) types.str);
+          converted = option (types.coercedTo types.str lib.toLower (types.enum [ "a" ]));
+          from-bool = option (types.coercedTo types.bool lib.boolToString (types.enum [ "true" ]));
+          mode-of = option (types.attrsOf (types.enum [ "a" ]));
           maybe = option (types.nullOr types.str);
           "with-hyphen"."in" = option types.str;
           one-or-more = option (types.either types.str (types.listOf types.str));
@@ -120,21 +142,27 @@ let
       }
       any? atoms.[*];
       bool? "bool";
+      string? converted;
       i64? count in 0..9223372036854775807;
       i64? documented;
       obj empty {
         string? unused;
       }
       string? file;
+      string? "from-bool" in ["true"];
       obj ini.[*] {
         i64 [*];
       }
       obj json {
         any [**];
       }
+      i64? level in [1, 2];
       string? maybe;
       any? mixed;
-      string? mode;
+      string? mode in ["a", "b"];
+      string? "mode-of".[*] in ["a"];
+      string? "mode-or-text";
+      string[]? modes each in ["a", "say \"hi\" \\"];
       i64? nice in -20..19;
       obj[]? objects {
         obj empty {
@@ -174,7 +202,8 @@ let
         string? to;
       }
       any? sets;
-      i64[]? small;
+      i64[]? small each in 1..5;
+      string[]? "two-modes" each in ["a", "b"];
       obj users.[*] {
         obj nested {
           i64? x;

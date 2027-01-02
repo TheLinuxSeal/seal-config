@@ -3,10 +3,12 @@
 
 let
   # What a template says about an option, or null if a template cannot describe it:
-  #   { kind = "value"; type; list; range; reference; note; }
+  #   { kind = "value"; type; list; range; allowed; reference; }
   #   { kind = "object"; fields; rest; whole; }
   #   { kind = "collection"; item; }
   #   { kind = "list"; fields; } for a list of objects
+  # `range` and `allowed`, a list of the allowed values, limit a value or the items of a
+  # list. One of them or both are null.
   # A `reference` is a string that names a package or a file; see `convert`.
   # `rest` describes the other fields that an object accepts, or is null. It is a value
   # that is also `deep` if they can be nested to any depth. An object is `whole` if NixOS
@@ -16,6 +18,7 @@ let
     inherit type;
     list = false;
     range = null;
+    allowed = null;
     reference = false;
   };
   string = value "string";
@@ -83,13 +86,14 @@ let
       type:
       let
         inherit (type.functor.payload) values;
+        allowed = lib.unique values;
       in
       if values == [ ] then
         null
       else if lib.all lib.isString values then
-        string
+        string // { inherit allowed; }
       else if lib.all lib.isInt values then
-        value "i64"
+        value "i64" // { inherit allowed; }
       else
         null;
   };
@@ -213,6 +217,13 @@ let
     else
       null;
 
+  # The limits of a value that fits one of two descriptions.
+  limits = a: b: {
+    range = if a.range == b.range then a.range else null;
+    allowed =
+      if a.allowed == null || b.allowed == null then null else lib.unique (a.allowed ++ b.allowed);
+  };
+
   # A type that accepts either of two others. A field has one type, so options that
   # mix, for example, text and numbers cannot be described.
   either =
@@ -221,10 +232,10 @@ let
       null
     else if a.type == b.type then
       a
+      // limits a b
       // {
         # A list can also hold a single value.
         list = a.list || b.list;
-        range = if a.range == b.range then a.range else null;
         # Plain text could look like the name of a package.
         reference = a.reference && b.reference;
       }
@@ -283,7 +294,6 @@ let
         exactElement
         // {
           list = true;
-          range = null;
         }
       else if exactElement != null && exactElement.kind == "object" then
         {
@@ -324,8 +334,16 @@ let
     else if name == "coercedTo" then
       let
         final = describeExactly (depth + 1) nested.finalType;
+        coerced = describeExactly (depth + 1) nested.coercedType;
+        isValue = found: found != null && found.kind == "value";
       in
-      if final != null then final else describeExactly (depth + 1) nested.coercedType
+      if final == null then
+        coerced
+      # Values that NixOS would convert to an allowed one are allowed too.
+      else if isValue final && isValue coerced && final.type == coerced.type then
+        final // limits final coerced
+      else
+        final
     else if name == "submodule" then
       describeFields (depth + 1) (
         if nested ? freeformType then rest depth nested.freeformType else null
@@ -411,6 +429,14 @@ let
     else
       "\"${lib.escape [ "\"" "\\" ] name}\"";
 
+  # A string or an integer.
+  literal =
+    x:
+    if lib.isString x then
+      "\"${lib.replaceStrings [ "\"" "\\" "\n" "\r" "\t" ] [ "\\\"" "\\\\" "\\n" "\\r" "\\t" ] x}\""
+    else
+      toString x;
+
   text = x: if lib.isAttrs x then x.text or null else x;
 
   # The comment above a field, which editors show.
@@ -438,10 +464,15 @@ let
         let
           start = lib.optionalString documented (comment indent field) + indent;
           list = lib.optionalString field.list "[]";
-          range = lib.optionalString (field.range != null) " in ${field.range}";
+          each = lib.optionalString field.list "each ";
+          limit =
+            if field.allowed != null then
+              " ${each}in [${lib.concatMapStringsSep ", " literal field.allowed}]"
+            else
+              lib.optionalString (field.range != null) " ${each}in ${field.range}";
         in
         if field.kind == "value" then
-          "${start}${field.type}${list}? ${path}${range};\n"
+          "${start}${field.type}${list}? ${path}${limit};\n"
         else if field.kind == "object" then
           "${start}obj ${path} {\n${body indent field}${indent}}\n"
         else if field.kind == "list" then
@@ -511,6 +542,23 @@ let
     + ''
       string nixOption(string name) { return "\u{1}option:" + name + "\u{1}"; }
     '';
+
+  # Adds to the messages of the compiler, which does not know about NixOS or the marks.
+  explain = ''
+    errors=$(cat)
+    tr -d '\001' <<< "$errors"
+    if grep -q 'unknown field' <<< "$errors"; then
+      echo ${lib.escapeShellArg ''
+        An unknown field can also be an option that needs Nix code. Set those in a Nix
+        module; see "Configure NixOS" in the README.''}
+    fi
+    if grep -q $'\001.*is not one of' <<< "$errors"; then
+      echo ${lib.escapeShellArg ''
+        The results of `nixOption`, `readFile` and similar functions cannot be used for an
+        option that only accepts some values, because Nix calculates them after this check.
+        Set such an option in a Nix module.''}
+    fi
+  '';
 
   # Turns a config that was checked against the template into option definitions.
   # `origins` says which of the `files` sets each value, as `sealconf --origins` does.
@@ -737,7 +785,7 @@ let
     go define [ ] options config origins;
 in
 {
-  inherit convert;
+  inherit convert explain;
   describe = describe 0 null;
   template = render false;
   documentedTemplate = render true;

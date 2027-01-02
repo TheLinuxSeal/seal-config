@@ -859,18 +859,3 @@ file is also shown at the import.
 - **Blocks as values**, which locals could hold and functions could return. That needs
   types for blocks, and rules for combining them.
 - **Optional imports**, for files that may be missing.
-
-## 13. Proposed: allowed values in NixOS templates
-
-Not implemented yet. The language part is in section 5.1.
-
-- An option that accepts one of several strings or integers, or a list of them, gets its
-  allowed values in the template. A typo is then found by the editor and the compiler,
-  before NixOS evaluates the system.
-- An option that also accepts other values, such as any number or one of three words,
-  stays as it is.
-- `nixOption` and `readFile` cannot be used for these fields, because Nix calculates their
-  results only after this check. Today that works, so this takes something away. Such a
-  field can still be set in a Nix module.
-- Some options have hundreds of allowed values. If they make the template of a system
-  noticeably slower to read, options with very long lists keep the type `string`.

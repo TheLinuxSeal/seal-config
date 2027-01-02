@@ -232,6 +232,9 @@ in the usual way, and any module can add files to `seal-config.src`.
 - **Settings that NixOS does not declare** work too, such as most `settings` and the
   profiles of NetworkManager. Only NixOS checks their values, and a typo in a name can go
   unnoticed. Text in them stays text: it does not become a package or a file.
+- **Options with fixed choices**, such as `"yes"` or `"no"`, only accept those, and your
+  editor suggests them. The functions below cannot be used for such an option, because Nix
+  calculates their results after this check. Set it in a Nix module instead.
 - **Paths inside a package** use a function: `nixPackagePath("git") + "/bin/git"`. It works
   in any text. Nix code such as `"${pkgs.git}/bin/git"` does not.
 - **Your own files** have two functions, which also work in any text: `nixFilePath("./run.sh")`
