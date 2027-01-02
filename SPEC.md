@@ -839,3 +839,104 @@ file is also shown at the import.
 - **Blocks as values**, which locals could hold and functions could return. That needs
   types for blocks, and rules for combining them.
 - **Optional imports**, for files that may be missing.
+
+## 13. Proposed: lists of allowed values
+
+Not implemented yet. Once it is, this moves into the sections above.
+
+### 13.1 Declaring them
+
+After `in`, a field can have a list of allowed values instead of a range:
+
+```
+string quality = "medium" in ["low", "medium", "high"];
+u32 sample_rate = 48000 in [44100, 48000, 96000];
+string? theme in ["light", "dark"];
+```
+
+For a list, `each in` checks every item. It also works with ranges:
+
+```
+string[] outputs = ["screen"] each in ["screen", "file", "network"];
+u8[] levels = [1, 2] each in 0..3;
+```
+
+- `in` always checks the whole value, and `each in` the items of a list. Using one where
+  the other is needed is an error that suggests it.
+- Allowed values work for strings and integers, and for lists of them. The items of a list
+  can repeat and have any order, and the list can be empty.
+- `each` is not a reserved word. It has this meaning only after the name or the default of
+  a field, where no other name can be.
+- Floats cannot have one, because calculated floats are rarely exactly equal. Bools do not
+  need one.
+- The allowed values are literals, not expressions, so that editors and other tools can
+  show them without evaluating anything. Each must fit the field's type. At least one is
+  needed, the same one twice is an error, and the list can end with a comma.
+- Strings must match exactly, including upper and lower case.
+- A field has at most one constraint: a range or a list of allowed values.
+- As with ranges, undeclared fields and fields of type `any` cannot have one.
+
+There is no new type and no new keyword. The values are normal strings and integers, so
+`"Quality: " + quality` works, and a config still writes quotes: `quality = "high";`. A
+name without quotes is a reference to another field or a local.
+
+### 13.2 Checking
+
+The final value is checked, in the same step as ranges (section 7, step 8). It does not
+matter whether it was written directly or calculated:
+
+```
+game.slcf:1:11: `quality`: "hihg" is not one of "low", "medium", "high"
+```
+
+- If one allowed value is very similar, the message suggests it. This also finds mistakes
+  in upper and lower case.
+- A long list is cut off in the message, which then says how many more there are.
+- For a list, the message names the value that is wrong, not the whole list.
+
+### 13.3 Compiled files and exports
+
+Nothing changes: the format stays at version 1, and readers need no update. Like ranges,
+allowed values are not part of a compiled file or an export. A compiler older than this
+feature reports a syntax error in such a template.
+
+### 13.4 Editors
+
+- Inside the quotes of such a field, editors suggest the allowed values, with the default
+  marked. Where a value is expected, the suggestions include the quotes.
+- The description of the field shows them, like it shows a range today.
+
+### 13.5 NixOS
+
+- An option that accepts one of several strings or integers, or a list of them, gets its
+  allowed values in the template. A typo is then found by the editor and the compiler,
+  before NixOS evaluates the system.
+- An option that also accepts other values, such as any number or one of three words,
+  stays as it is.
+- `nixOption` and `readFile` cannot be used for these fields, because Nix calculates their
+  results only after this check. Today that works, so this takes something away. Such a
+  field can still be set in a Nix module.
+- Some options have hundreds of allowed values. If they make the template of a system
+  noticeably slower to read, options with very long lists keep the type `string`.
+
+### 13.6 Grammar
+
+```ebnf
+t_stmt     = ...
+           | vtype t_path [ "=" expr ] [ constraint ] END
+           | vtype "?" t_path [ constraint ] END ;
+constraint = [ "each" ] "in" allowed ;
+allowed    = range | "[" literal { "," literal } [ "," ] "]" ;
+literal    = number | STRING ;
+```
+
+### 13.7 Left out
+
+- **Named lists**, such as `enum Quality { low, medium, high }`, for using the same values
+  in several fields. They belong with named types (see "Shared shapes" in section 12), and
+  could be added later without changing anything here.
+- **Lists of complete lists**, as in `in [["screen"], ["screen", "file"]]`, which would
+  allow only these two. This could be added later with the same meaning of `in`.
+- **Mixing values and ranges**, as in `in [0, 5..9]`.
+- **Different fields for different values**, such as a `path` that is only required if
+  `kind` is `"file"`.
