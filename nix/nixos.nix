@@ -61,6 +61,7 @@ let
         in
         tools.convert {
           inherit pkgs editorTemplate;
+          system = config;
           # The first is the config itself. The others are relative to it.
           files = [ file ] ++ map (name: dirOf file + "/${name}") (lib.tail loaded.files);
           # Lets error messages name the file.

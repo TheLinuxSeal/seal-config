@@ -233,6 +233,12 @@ in the usual way, and any module can add files to `seal-config.src`.
   `readFile("./motd.txt")` gives the text in a file. Paths are relative to the file that
   sets the option, and Git has to know these files too. Do not use them for passwords:
   every user of the computer can read the Nix store.
+- **Values of other options** are text with `nixOption("users.users.sam.home")`. It gives
+  the final value, also if a Nix module or NixOS itself sets it, such as the path of a
+  secret: `nixOption("sops.secrets.wifi.path")`. Do not read an option that contains a
+  password. Write a part with a dot in quotes: `nixOption("environment.etc.\"a.conf\".text")`.
+  A field that your files set themselves needs no function: `networking.hostName`. That is
+  better, because the compiler checks it, and it can also be a number.
 - **Some options cannot be set** from Seal Config, because they need Nix code, such as
   `boot.kernelPackages`. Set those in a Nix module. Options also cannot be set to `null`,
   and one that accepts both a plain value and a block only accepts the block.

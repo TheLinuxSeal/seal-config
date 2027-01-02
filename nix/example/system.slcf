@@ -23,3 +23,5 @@ boot.kernel.sysctl."net.ipv4.ip_forward" = true;
 systemd.services.hello = import("./hello/service.slcf");
 environment.etc."hello.info".source = nixPackagePath("hello") + "/share/info/hello.info";
 environment.etc.note.text = "Note: " + readFile("./people/note.txt") + "(" + nixPackagePath("hello") + ")";
+environment.etc.about.text = nixOption("networking.hostName") + " " + nixOption("users.users.sam.home")
+    + " " + nixOption("environment.etc.\"from.nix\".text") + " " + nixOption("home-manager.users.sam.home.stateVersion");

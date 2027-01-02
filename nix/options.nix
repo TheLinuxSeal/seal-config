@@ -500,6 +500,16 @@ let
     ''
     + ''
       string readFile(string path) { return "\u{1}text:" + path + "\u{1}"; }
+    ''
+    + lib.optionalString documented ''
+      // The final value of an option of this system, as text:
+      // `nixOption("networking.hostName")`. Write a part that contains a dot in quotes:
+      // `nixOption("environment.etc.\"my.conf\".text")`. Two options that read each other
+      // are an error. Do not use it for an option that contains a password, because every
+      // user of the computer can read the result.
+    ''
+    + ''
+      string nixOption(string name) { return "\u{1}option:" + name + "\u{1}"; }
     '';
 
   # Turns a config that was checked against the template into option definitions.
@@ -511,6 +521,8 @@ let
       pkgs,
       # The paths of the config and the files that it imports.
       files,
+      # The final values of all options, for `nixOption`.
+      system ? { },
       # What `nixTemplate()` stands for.
       editorTemplate ? throw "there is no template for editors",
       # Applied to the value of every option, after the file that sets it.
@@ -552,6 +564,40 @@ let
           fail "there is no such file next to `${baseNameOf from}`; in a flake, Git has to know the file, so run `git add` on it"
         else
           found;
+      # The value of another option as text, for `nixOption`.
+      read =
+        path: name:
+        let
+          fail = message: throw "`${lib.showOption path}`: ${message}";
+          part = "\"[^\"]*\"|[^.\"]+";
+          valid = builtins.match "(${part})(\\.(${part}))*" name != null;
+          parts = map lib.head (lib.filter lib.isList (builtins.split "(${part})" name));
+          keys = map (
+            key: if lib.hasPrefix "\"" key then lib.removePrefix "\"" (lib.removeSuffix "\"" key) else key
+          ) parts;
+          found = lib.attrByPath keys (fail "there is no option `${name}`") system;
+        in
+        if !valid then
+          fail "`${name}` is not the name of an option; separate its parts with dots, and write a part that contains a dot in quotes"
+        else
+          # Without this, the error for options that read each other would not name them.
+          builtins.addErrorContext "while `${lib.showOption path}` reads `${name}` with `nixOption`" (
+            if lib.isStringLike found then
+              "${found}"
+            else if lib.isBool found || lib.isInt found || lib.isFloat found then
+              builtins.toJSON found
+            else if found == null then
+              fail "`${name}` is `null`, which cannot become text"
+            else
+              fail "`${name}` is a ${
+                if lib.isList found then
+                  "list"
+                else if lib.isAttrs found then
+                  "block"
+                else
+                  "function"
+              }, which cannot become text"
+          );
       # Replaces the marks in any text inside a value.
       fill =
         path: origin: value:
@@ -585,6 +631,8 @@ let
                 path = found;
                 name = lib.strings.sanitizeDerivationName (baseNameOf found);
               }}"
+            else if lib.hasPrefix "option:" part then
+              read path (argument "option:")
             else if lib.hasPrefix "text:" part then
               let
                 name = argument "text:";
@@ -596,7 +644,7 @@ let
                 builtins.readFile found
             else
               changed;
-          changed = throw "`${lib.showOption path}`: the results of `nixPackagePath`, `nixTemplate`, `nixFilePath` and `readFile` can only be joined to other text";
+          changed = throw "`${lib.showOption path}`: the results of `nixPackagePath`, `nixTemplate`, `nixFilePath`, `readFile` and `nixOption` can only be joined to other text";
         in
         if lib.isString value then
           if lib.length parts > 1 then

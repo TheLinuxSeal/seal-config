@@ -5,7 +5,8 @@ let
   inherit (lib) mkOption types;
   tools = import ./options.nix { inherit lib; };
   option = type: mkOption { inherit type; };
-  marked = text: builtins.fromJSON ''"\u0001${text}\u0001"'';
+  mark = builtins.fromJSON ''"\u0001"'';
+  marked = text: mark + text + mark;
 
   evaluated = lib.evalModules {
     modules = [
@@ -113,6 +114,7 @@ let
       string nixTemplate() { return "\u{1}template\u{1}"; }
       string nixFilePath(string path) { return "\u{1}file:" + path + "\u{1}"; }
       string readFile(string path) { return "\u{1}text:" + path + "\u{1}"; }
+      string nixOption(string name) { return "\u{1}option:" + name + "\u{1}"; }
       obj anything {
         any [**];
       }
@@ -226,6 +228,7 @@ let
           1
         ];
         text = "a /template b";
+        read = "x 5 0.5 true /store/folder";
         more.x = "./x";
         none = { };
       };
@@ -240,6 +243,13 @@ let
       tools.convert
         {
           editorTemplate = "/template";
+          system = {
+            a."b.c".d-e = "x";
+            int = 5;
+            float = 0.5;
+            bool = true;
+            package.outPath = "/store/folder";
+          };
           pkgs = {
             hello = "HELLO";
             folder.outPath = "/store/folder";
@@ -307,6 +317,13 @@ let
               1
             ];
             text = "a ${marked "template"} b";
+            read = lib.concatMapStringsSep " " (name: marked "option:${name}") [
+              "a.\"b.c\".d-e"
+              "int"
+              "float"
+              "bool"
+              "package"
+            ];
             more.x = "./x";
             none = { };
           };
@@ -378,6 +395,7 @@ let
             group.other = 1;
             command = 0;
             text = 0;
+            read = 0;
             more.x = 0;
             none = { };
           };
