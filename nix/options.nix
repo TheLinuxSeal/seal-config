@@ -484,6 +484,22 @@ let
     ''
     + ''
       string nixosTemplate() { return "\u{1}template\u{1}"; }
+    ''
+    + lib.optionalString documented ''
+      // Copies a file or a folder to the Nix store, and gives the path of the copy:
+      // `filePath("./backup.sh")`. Starts with `./` or `../`, and is relative to this file.
+      // Every user of the computer can read the copy, so do not use it for secrets.
+    ''
+    + ''
+      string filePath(string path) { return "\u{1}file:" + path + "\u{1}"; }
+    ''
+    + lib.optionalString documented ''
+      // The text in a file: `readFile("./motd.txt")`. Starts with `./` or `../`, and is
+      // relative to this file. The text ends up in the Nix store, which every user of the
+      // computer can read, so do not use it for secrets.
+    ''
+    + ''
+      string readFile(string path) { return "\u{1}text:" + path + "\u{1}"; }
     '';
 
   # Turns a config that was checked against the template into option definitions.
@@ -523,28 +539,64 @@ let
         lib.attrByPath (lib.splitString "." name)
           (throw "`${lib.showOption path}`: there is no package `${name}`${message}")
           pkgs;
+      # Finds a file for `filePath` or `readFile`, relative to the file that sets the value.
+      find =
+        from: path: function: name:
+        let
+          found = dirOf from + "/${name}";
+          fail = message: throw "`${lib.showOption path}`: `${function}(\"${name}\")`: ${message}";
+        in
+        if !(lib.hasPrefix "./" name || lib.hasPrefix "../" name) then
+          fail "the path must start with `./` or `../`"
+        else if !builtins.pathExists found then
+          fail "there is no such file next to `${baseNameOf from}`; in a flake, Git has to know the file, so run `git add` on it"
+        else
+          found;
       # Replaces the marks in any text inside a value.
       fill =
-        path: value:
+        path: origin: value:
         let
           parts = lib.splitString mark value;
           replace =
             index: part:
+            let
+              argument = prefix: lib.removePrefix prefix part;
+            in
             if lib.mod index 2 == 0 then
               part
+            else if lib.mod (lib.length parts) 2 == 0 then
+              changed
             else if part == "template" then
               "${editorTemplate}"
-            else if lib.hasPrefix "package:" part && lib.mod (lib.length parts) 2 == 1 then
+            else if lib.hasPrefix "package:" part then
               let
-                name = lib.removePrefix "package:" part;
+                name = argument "package:";
                 found = package path name "";
               in
               if lib.isStringLike found && !lib.isString found then
                 "${found}"
               else
                 throw "`${lib.showOption path}`: `${name}` is not a package"
+            else if lib.hasPrefix "file:" part then
+              let
+                found = find (file origin) path "filePath" (argument "file:");
+              in
+              "${builtins.path {
+                path = found;
+                name = lib.strings.sanitizeDerivationName (baseNameOf found);
+              }}"
+            else if lib.hasPrefix "text:" part then
+              let
+                name = argument "text:";
+                found = find (file origin) path "readFile" name;
+              in
+              if builtins.readFileType found == "directory" then
+                throw "`${lib.showOption path}`: `readFile(\"${name}\")`: this is a folder"
+              else
+                builtins.readFile found
             else
-              throw "`${lib.showOption path}`: the result of `packagePath` and `nixosTemplate` can only be joined to other text";
+              changed;
+          changed = throw "`${lib.showOption path}`: the results of `packagePath`, `nixosTemplate`, `filePath` and `readFile` can only be joined to other text";
         in
         if lib.isString value then
           if lib.length parts > 1 then
@@ -554,17 +606,17 @@ let
               "seal-config: `${lib.showOption path}` contains `\${pkgs.`, which stays text; use `packagePath(\"name\")` for the path of a package"
               value
         else if lib.isList value then
-          map (fill path) value
+          lib.imap0 (i: fill path (if lib.isInt origin then origin else lib.elemAt origin.items i)) value
         else if lib.isAttrs value then
-          lib.mapAttrs (n: fill (path ++ [ n ])) value
+          lib.mapAttrs (n: fill (path ++ [ n ]) (if lib.isInt origin then origin else origin.${n})) value
         else
           value;
       resolve =
-        file: path: name:
+        origin: path: name:
         if lib.hasPrefix "/" name || lib.hasInfix mark name then
-          fill path name
+          fill path origin name
         else if lib.hasPrefix "./" name || lib.hasPrefix "../" name then
-          dirOf file + "/${name}"
+          dirOf (file origin) + "/${name}"
         else
           package path name (
             if lib.hasInfix "\${" name then
@@ -578,7 +630,9 @@ let
       together =
         define: found: origin: convert:
         let
-          names = lib.groupBy (n: toString (file origin.${n})) (lib.attrNames found);
+          # The path of a file can be text that depends on the Nix store, which names cannot.
+          name = n: builtins.unsafeDiscardStringContext (toString (file origin.${n}));
+          names = lib.groupBy name (lib.attrNames found);
           definition =
             names:
             define (file origin.${lib.head names}) (lib.genAttrs names (n: convert n found.${n} origin.${n}));
@@ -626,11 +680,11 @@ let
             ) found
           )
         else if !field.reference then
-          define (file origin) (fill path found)
+          define (file origin) (fill path origin found)
         else if field.list then
-          define (file origin) (map (resolve (file origin) path) found)
+          define (file origin) (map (resolve origin path) found)
         else
-          define (file origin) (resolve (file origin) path found);
+          define (file origin) (resolve origin path found);
     in
     go define [ ] options config origins;
 in

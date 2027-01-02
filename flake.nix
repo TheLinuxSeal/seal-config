@@ -127,6 +127,16 @@
             system.config.systemd.services.hello.serviceConfig.Environment
             == "TEMPLATE=${system.config.system.build.sealTemplate}";
           assert builtins.hasContext system.config.environment.etc."hello.info".source;
+          # Paths are relative to the file that they are in, also in an imported one.
+          assert environment.etc.note.text == "Note: Hello from Sam\n(${system.pkgs.hello})";
+          assert
+            map builtins.readFile system.config.systemd.services.hello.restartTriggers == [
+              "Hello from the service\n"
+              "Hello from Sam\n"
+            ];
+          assert nixpkgs.lib.all (
+            path: builtins.hasContext path && nixpkgs.lib.hasPrefix builtins.storeDir path
+          ) system.config.systemd.services.hello.restartTriggers;
           assert
             map (x: "${x.address}/${toString x.prefixLength}") networking.interfaces.eth0.ipv4.addresses == [
               "192.168.1.10/24"

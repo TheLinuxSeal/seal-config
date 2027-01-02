@@ -228,6 +228,11 @@ in the usual way, and any module can add files to `seal-config.src`.
   unnoticed. Text in them stays text: it does not become a package or a file.
 - **Paths inside a package** use a function: `packagePath("git") + "/bin/git"`. It works
   in any text. Nix code such as `"${pkgs.git}/bin/git"` does not.
+- **Your own files** have two functions, which also work in any text: `filePath("./run.sh")`
+  copies a file or a folder to the Nix store and gives the path of the copy, and
+  `readFile("./motd.txt")` gives the text in a file. Paths are relative to the file that
+  sets the option, and Git has to know these files too. Do not use them for passwords:
+  every user of the computer can read the Nix store.
 - **Some options cannot be set** from Seal Config, because they need Nix code, such as
   `boot.kernelPackages`. Set those in a Nix module. Options also cannot be set to `null`,
   and one that accepts both a plain value and a block only accepts the block.
