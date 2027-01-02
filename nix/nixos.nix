@@ -44,6 +44,9 @@ let
       described = tools.describe (removeAttrs base.options [ "seal-config" ]);
       template = builtins.toFile "nixos.slcft" (tools.template described);
 
+      # The template with descriptions.
+      editorTemplate = base.pkgs.writeText "nixos.slcft" (tools.documentedTemplate described);
+
       load =
         file:
         let
@@ -57,7 +60,7 @@ let
           };
         in
         tools.convert {
-          inherit pkgs;
+          inherit pkgs editorTemplate;
           # The first is the config itself. The others are relative to it.
           files = [ file ] ++ map (name: dirOf file + "/${name}") (lib.tail loaded.files);
           # Lets error messages name the file.
@@ -109,8 +112,7 @@ let
           group: lib.mkMerge (map (file: lib.mkIf (file ? ${group}) (file.${group} or { })) files)
         ))
         {
-          # The template with descriptions, for editors.
-          system.build.sealTemplate = base.pkgs.writeText "nixos.slcft" (tools.documentedTemplate described);
+          system.build.sealTemplate = editorTemplate;
         }
       ];
     };

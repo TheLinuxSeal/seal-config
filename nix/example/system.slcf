@@ -20,3 +20,8 @@ networking.networkmanager.ensureProfiles.profiles.home = {
     ipv4.method = "auto";
 }
 boot.kernel.sysctl."net.ipv4.ip_forward" = true;
+systemd.services.hello.serviceConfig = {
+    ExecStart = [packagePath("hello") + "/bin/hello --greeting=Hi"];
+    Environment = "TEMPLATE=" + nixosTemplate();
+}
+environment.etc."hello.info".source = packagePath("hello") + "/share/info/hello.info";

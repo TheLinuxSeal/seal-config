@@ -30,9 +30,16 @@ rustPlatform.buildRustPackage (finalAttrs: {
       ./tests
       ./readers/rust
       ./readers/tests
+      ./editors/kate/sealconf.xml
     ];
   };
   cargoLock.lockFile = ./Cargo.lock;
+
+  # Where Kate and other KDE programs look for highlighting.
+  postInstall = ''
+    install -Dm644 editors/kate/sealconf.xml \
+      $out/share/org.kde.syntax-highlighting/syntax/sealconf.xml
+  '';
 
   passthru = {
     # Compiles a config into a file in the Nix store. A mistake in the config stops

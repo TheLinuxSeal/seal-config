@@ -34,6 +34,30 @@ Newer versions of Kate ask before they start `sealconf` for the first time. To s
 default template, add this to the `sealconf` entry:
 `"initializationOptions": { "template": "/path/to/game.slcft" }`.
 
+### Kate on NixOS
+
+With the [NixOS module](../README.md#configure-nixos) and its overlay, installing `sealconf`
+also adds the highlighting to Plasma 6. With
+[plasma-manager](https://github.com/nix-community/plasma-manager) for Home Manager, the
+rest can be in Seal Config too:
+
+```
+environment.systemPackages = ["sealconf"];
+
+"home-manager".users.sam.programs.kate = {
+    enable = true;
+    lsp.customServers.sealconf = {
+        command = ["sealconf", "lsp"];
+        highlightingModeRegex = "^Seal Config$";
+        url = "https://github.com/TheLinuxSeal/seal-config";
+        initializationOptions.template = nixosTemplate();
+    }
+}
+```
+
+Keep all of `customServers` in one place: plasma-manager does not merge it. The template
+is for configs that have none of their own next to them.
+
 ## Neovim 0.11 or later
 
 ```lua

@@ -5,6 +5,7 @@ let
   inherit (lib) mkOption types;
   tools = import ./options.nix { inherit lib; };
   option = type: mkOption { inherit type; };
+  marked = text: builtins.fromJSON ''"\u0001${text}\u0001"'';
 
   evaluated = lib.evalModules {
     modules = [
@@ -108,6 +109,8 @@ let
 
   expected = {
     template = ''
+      string packagePath(string name) { return "\u{1}package:" + name + "\u{1}"; }
+      string nixosTemplate() { return "\u{1}template\u{1}"; }
       obj anything {
         any [**];
       }
@@ -216,10 +219,16 @@ let
       open = {
         group.known = "HELLO";
         group.other = "hello";
+        command = [
+          "/store/folder/bin/x"
+          1
+        ];
+        text = "a /template b";
         more.x = "./x";
         none = { };
       };
       open-text.x = /config/other/x;
+      open-text.y = "/store/folder/y";
       open-attrs.a = 1;
     };
   };
@@ -228,8 +237,10 @@ let
     values =
       tools.convert
         {
+          editorTemplate = "/template";
           pkgs = {
             hello = "HELLO";
+            folder.outPath = "/store/folder";
             set.inner = "INNER";
           };
           files = [
@@ -288,10 +299,17 @@ let
           open = {
             group.known = "hello";
             group.other = "hello";
+            # What the functions in the template return.
+            command = [
+              "${marked "package:folder"}/bin/x"
+              1
+            ];
+            text = "a ${marked "template"} b";
             more.x = "./x";
             none = { };
           };
           open-text.x = "./x";
+          open-text.y = "${marked "package:folder"}/y";
           open-text.group = { };
           open-attrs.a = 1;
         }
@@ -356,10 +374,13 @@ let
           open = {
             group.known = 0;
             group.other = 1;
+            command = 0;
+            text = 0;
             more.x = 0;
             none = { };
           };
           open-text.x = 1;
+          open-text.y = 0;
           open-text.group = { };
           open-attrs.a = 0;
         };

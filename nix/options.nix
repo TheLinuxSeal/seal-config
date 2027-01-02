@@ -465,7 +465,26 @@ let
         );
       block = indent: fields: lib.concatStrings (lib.mapAttrsToList (n: field indent (key n)) fields);
     in
-    builtins.unsafeDiscardStringContext (block "" options.fields);
+    builtins.unsafeDiscardStringContext (functions documented + block "" options.fields);
+
+  # Text that only Nix can work out. The compiler leaves these marks in the values, and
+  # `convert` replaces them.
+  mark = builtins.fromJSON ''"\u0001"'';
+  functions =
+    documented:
+    lib.optionalString documented ''
+      // The folder of a package, for a path to something in it:
+      // `packagePath("hello") + "/bin/hello"`.
+    ''
+    + ''
+      string packagePath(string name) { return "\u{1}package:" + name + "\u{1}"; }
+    ''
+    + lib.optionalString documented ''
+      // The path of a template with the options of this system, for editors.
+    ''
+    + ''
+      string nixosTemplate() { return "\u{1}template\u{1}"; }
+    '';
 
   # Turns a config that was checked against the template into option definitions.
   # `origins` says which of the `files` sets each value, as `sealconf --origins` does.
@@ -476,6 +495,8 @@ let
       pkgs,
       # The paths of the config and the files that it imports.
       files,
+      # What `nixosTemplate()` stands for.
+      editorTemplate ? throw "there is no template for editors",
       # Applied to the value of every option, after the file that sets it.
       define ? _: value: value,
     }:
@@ -497,16 +518,60 @@ let
           found = index origin;
         in
         lib.elemAt files (if found == null then 0 else found);
+      package =
+        path: name: message:
+        lib.attrByPath (lib.splitString "." name)
+          (throw "`${lib.showOption path}`: there is no package `${name}`${message}")
+          pkgs;
+      # Replaces the marks in any text inside a value.
+      fill =
+        path: value:
+        let
+          parts = lib.splitString mark value;
+          replace =
+            index: part:
+            if lib.mod index 2 == 0 then
+              part
+            else if part == "template" then
+              "${editorTemplate}"
+            else if lib.hasPrefix "package:" part && lib.mod (lib.length parts) 2 == 1 then
+              let
+                name = lib.removePrefix "package:" part;
+                found = package path name "";
+              in
+              if lib.isStringLike found && !lib.isString found then
+                "${found}"
+              else
+                throw "`${lib.showOption path}`: `${name}` is not a package"
+            else
+              throw "`${lib.showOption path}`: the result of `packagePath` and `nixosTemplate` can only be joined to other text";
+        in
+        if lib.isString value then
+          if lib.length parts > 1 then
+            lib.concatStrings (lib.imap0 replace parts)
+          else
+            lib.warnIf (lib.hasInfix "\${pkgs." value)
+              "seal-config: `${lib.showOption path}` contains `\${pkgs.`, which stays text; use `packagePath(\"name\")` for the path of a package"
+              value
+        else if lib.isList value then
+          map (fill path) value
+        else if lib.isAttrs value then
+          lib.mapAttrs (n: fill (path ++ [ n ])) value
+        else
+          value;
       resolve =
         file: path: name:
-        if lib.hasPrefix "/" name then
-          name
+        if lib.hasPrefix "/" name || lib.hasInfix mark name then
+          fill path name
         else if lib.hasPrefix "./" name || lib.hasPrefix "../" name then
           dirOf file + "/${name}"
         else
-          lib.attrByPath (lib.splitString "." name)
-            (throw "`${lib.showOption path}`: there is no package `${name}`; a file's path must start with `/`, `./` or `../`")
-            pkgs;
+          package path name (
+            if lib.hasInfix "\${" name then
+              "; `\${...}` is Nix code, which Seal Config cannot run, but `packagePath(\"name\")` gives the path of a package"
+            else
+              "; a file's path must start with `/`, `./` or `../`"
+          );
       plain = _: value: value;
       # One definition for each file that sets some of these fields. Marking each field
       # would confuse types that check all of them at once.
@@ -561,7 +626,7 @@ let
             ) found
           )
         else if !field.reference then
-          define (file origin) found
+          define (file origin) (fill path found)
         else if field.list then
           define (file origin) (map (resolve (file origin) path) found)
         else

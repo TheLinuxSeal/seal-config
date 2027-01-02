@@ -226,6 +226,8 @@ in the usual way, and any module can add files to `seal-config.src`.
 - **Settings that NixOS does not declare** work too, such as most `settings` and the
   profiles of NetworkManager. Only NixOS checks their values, and a typo in a name can go
   unnoticed. Text in them stays text: it does not become a package or a file.
+- **Paths inside a package** use a function: `packagePath("git") + "/bin/git"`. It works
+  in any text. Nix code such as `"${pkgs.git}/bin/git"` does not.
 - **Some options cannot be set** from Seal Config, because they need Nix code, such as
   `boot.kernelPackages`. Set those in a Nix module. Options also cannot be set to `null`,
   and one that accepts both a plain value and a block only accepts the block.
@@ -255,7 +257,9 @@ to the config, with the same name. Run this again after updating NixOS:
 nix build .#nixosConfigurations.laptop.config.system.build.sealTemplate -o system.slcft
 ```
 
-This file is only for the editor, so add it to `.gitignore`.
+This file is only for the editor, so add it to `.gitignore`. If the settings of your editor
+are in Seal Config too, `nixosTemplate()` gives the path of a template that is always up to
+date; see [Kate on NixOS](editors/README.md#kate-on-nixos).
 
 #### Home Manager
 

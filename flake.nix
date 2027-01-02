@@ -120,6 +120,14 @@
             };
           assert system.config.boot.kernel.sysctl."net.ipv4.ip_forward";
           assert
+            system.config.systemd.services.hello.serviceConfig.ExecStart == [
+              "${system.pkgs.hello}/bin/hello --greeting=Hi"
+            ];
+          assert
+            system.config.systemd.services.hello.serviceConfig.Environment
+            == "TEMPLATE=${system.config.system.build.sealTemplate}";
+          assert builtins.hasContext system.config.environment.etc."hello.info".source;
+          assert
             map (x: "${x.address}/${toString x.prefixLength}") networking.interfaces.eth0.ipv4.addresses == [
               "192.168.1.10/24"
               "10.0.0.5/8"
