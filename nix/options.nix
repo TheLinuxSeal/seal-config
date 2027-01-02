@@ -700,12 +700,10 @@ let
           changed = throw "`${lib.showOption path}`: the results of `nixPackagePath`, `nixTemplate`, `nixFilePath`, `readFile` and `nixOption` can only be joined to other text";
         in
         if lib.isString value then
-          if lib.length parts > 1 then
-            lib.concatStrings (lib.imap0 replace parts)
-          else
-            lib.warnIf (lib.hasInfix "\${pkgs." value)
-              "seal-config: `${lib.showOption path}` contains `\${pkgs.`, which stays text; use `nixPackagePath(\"name\")` for the path of a package"
-              value
+          # Not for the text of a file, which can be a script.
+          lib.warnIf (lib.hasInfix "\${pkgs." value)
+            "seal-config: `${lib.showOption path}` contains `\${pkgs.`, which stays text; use `nixPackagePath(\"name\")` for the path of a package"
+            (if lib.length parts > 1 then lib.concatStrings (lib.imap0 replace parts) else value)
         else if lib.isList value then
           lib.imap0 (i: fill path (if lib.isInt origin then origin else lib.elemAt origin.items i)) value
         else if lib.isAttrs value then
