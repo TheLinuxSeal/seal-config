@@ -31,6 +31,42 @@
           template = ./tests/cases/check/ok/spec_example/template.slcft;
           config = ./tests/cases/check/ok/spec_example/config.slcf;
         };
+        # The extra explanations look for the compiler's own words.
+        explain =
+          let
+            inherit (import ./nix/options.nix { inherit (nixpkgs) lib; }) explain;
+          in
+          nixpkgs.legacyPackages.${system'}.runCommand "explain"
+            { nativeBuildInputs = [ self.packages.${system'}.sealconf ]; }
+            ''
+              cat > template.slcft <<'EOF'
+              string later() { return "\u{1}option\u{1}"; }
+              string[]? packages;
+              string? mode in ["yes", "no"];
+              EOF
+              # Checks that the mistake `$1` gives an explanation that contains `$2`, or none.
+              try() {
+                echo "$1" > config.slcf
+                if sealconf build template.slcft config.slcf -o result 2> errors; then
+                  echo "no mistake in: $1"; exit 1
+                fi
+                (${explain}) < errors > explained
+                tr -d '\001' < errors > plain
+                if [ -z "$2" ]; then
+                  diff plain explained
+                elif ! grep -q "$2" explained; then
+                  echo "no explanation of: $1"; cat explained; exit 1
+                fi
+              }
+              try 'packages = [pkgs.git];' "Nix's .pkgs."
+              try 'packages = pkgs;' "Nix's .pkgs."
+              try 'packages = with pkgs; [git];' "Nix's .pkgs."
+              try 'nope = 1;' 'needs Nix code'
+              try 'mode = later();' 'in a Nix module'
+              try 'mode = "No";' ""
+              try 'packages = [git];' ""
+              touch $out
+            '';
         nixos =
           let
             # Declares an option, and adds a file that sets it.

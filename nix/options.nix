@@ -552,6 +552,11 @@ let
         An unknown field can also be an option that needs Nix code. Set those in a Nix
         module; see "Configure NixOS" in the README.''}
     fi
+    if grep -q -e 'unknown name `pkgs`' -e 'before `pkgs`' <<< "$errors"; then
+      echo ${lib.escapeShellArg ''
+        Nix's `pkgs` does not exist here. Write a package as text, like "git", or use
+        nixPackagePath("git") for the path of its folder.''}
+    fi
     if grep -q $'\001.*is not one of' <<< "$errors"; then
       echo ${lib.escapeShellArg ''
         The results of `nixOption`, `readFile` and similar functions cannot be used for an
